@@ -1,0 +1,5 @@
+// 根项目构建脚本：只声明插件版本，具体应用在各模块里完成
+plugins {
+    id("com.android.application") version "8.6.1" apply false
+    id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+}

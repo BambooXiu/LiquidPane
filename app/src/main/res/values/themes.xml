@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 使用 Material3 的 NoActionBar 主题，Compose 自行用 M3 Theme 包裹内容 -->
+    <style name="Theme.LiquidPane" parent="android:Theme.Material.NoActionBar" />
+</resources>

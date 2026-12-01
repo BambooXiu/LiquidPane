@@ -1,0 +1,22 @@
+# 本地构建、IDE 与验证产物
+.gradle/
+.kotlin/
+.idea/
+build/
+local.properties
+*.iml
+.DS_Store
+/verification/
+*.apk
+*.aab
+
+# 本机环境和签名文件
+.env
+.env.*
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+key.properties
+keystore.properties
