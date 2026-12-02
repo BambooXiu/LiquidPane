@@ -12,8 +12,8 @@ android {
 
     defaultConfig {
         applicationId = "com.example.liquidpane"
-        // minSdk 必须 >= 33（Tiramisu），因为 AGSL RuntimeShader 从 API 33 起才可用
-        minSdk = 33
+        // Android 11 起使用 GLES 兼容后端，Android 13 起保留 AGSL。
+        minSdk = 30
         targetSdk = 35
         versionCode = 1
         versionName = "1.0"
@@ -55,4 +55,5 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+    testImplementation("junit:junit:4.13.2")
 }

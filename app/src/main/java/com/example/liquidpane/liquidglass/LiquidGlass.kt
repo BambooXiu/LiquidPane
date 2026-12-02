@@ -13,7 +13,7 @@
  *      链接成一条 GPU 合成管线，一次性应用在承载玻璃内容的图层上。
  *
  * 重要前提：AGSL RuntimeShader 要求 Build.VERSION.SDK_INT >= 33（Android 13 / Tiramisu）。
- * 移植到 API 31–32 时可用 RenderEffect 模糊与调色；API 30 及以下保留原始内容。
+ * 移植到 API 31–32 时可用 RenderEffect 模糊与调色；API 30 及以下绘制静态染色与描边。
  *
  * 使用方法（简化示意，完整示例见 MainActivity.kt）：
  *
@@ -278,7 +278,7 @@ fun Modifier.liquidGlass(
     backdrop: LiquidGlassBackdrop,
     style: LiquidGlassStyle = LiquidGlassStyle()
 ): Modifier {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return this
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return liquidGlassOverlay(style)
     return liquidGlassElement(backdrop, style)
 }
 
@@ -290,12 +290,8 @@ private fun Modifier.liquidGlassElement(
 ): Modifier = composed {
     var glassOrigin by remember { mutableStateOf<Offset?>(null) }
     val glassLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
-    val runtimeShader = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            RuntimeShader(REFRACTION_SHADER_AGSL)
-        } else {
-            null
-        }
+    val lens = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) GlassLens() else null
     }
 
     this
@@ -312,7 +308,7 @@ private fun Modifier.liquidGlassElement(
             } else {
                 0f
             }
-            val hasRefraction = runtimeShader != null && heightPx > 0f && amountPx != 0f
+            val hasRefraction = lens != null && heightPx > 0f && amountPx != 0f
 
             val mirrorAtBounds = style.mirrorBackdropAtBounds
             // 镜像模式以卡片矩形作为模糊边界。其余样式录制外侧像素供折射和模糊采样。
@@ -330,16 +326,8 @@ private fun Modifier.liquidGlassElement(
             } else {
                 null
             }
-            if (runtimeShader != null && hasRefraction) {
-                runtimeShader.setFloatUniform("glassSize", glassSize.width, glassSize.height)
-                runtimeShader.setFloatUniform("sampleInset", insetPx)
-                runtimeShader.setFloatUniform("cornerRadius", radiusPx)
-                runtimeShader.setFloatUniform("refractionHeight", heightPx)
-                runtimeShader.setFloatUniform("refractionAmount", amountPx)
-                runtimeShader.setFloatUniform("depthEffect", if (style.depthEffect) 1f else 0f)
-                runtimeShader.setFloatUniform("dispersionStrength", dispersion)
-                runtimeShader.setFloatUniform("mirrorBackdropAtBounds", if (mirrorAtBounds) 1f else 0f)
-                val refraction = AndroidRenderEffect.createRuntimeShaderEffect(runtimeShader, "content")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && lens != null && hasRefraction) {
+                val refraction = lens.effect(glassSize, insetPx, radiusPx, heightPx, amountPx, dispersion, style)
                 effect = effect?.let { AndroidRenderEffect.createChainEffect(refraction, it) } ?: refraction
             }
             if (style.saturationBoost != 1f || style.brightnessBoost != 0f) {
@@ -356,14 +344,7 @@ private fun Modifier.liquidGlassElement(
             }
             val borderPx = style.borderWidth.toPx()
             val highlight = style.highlightAlpha.coerceIn(0f, 1f)
-            val rimLight = Brush.linearGradient(
-                0f to Color.White.copy(alpha = highlight),
-                0.30f to Color.White.copy(alpha = highlight * 0.28f),
-                0.56f to Color.White.copy(alpha = highlight * 0.08f),
-                0.83f to Color.White.copy(alpha = highlight * 0.62f),
-                1f to Color.White.copy(alpha = highlight * 0.8f),
-                end = Offset(glassSize.width, glassSize.height)
-            )
+            val rimLight = glassRimLight(glassSize, highlight)
 
             onDrawWithContent {
                 val sourceOrigin = backdrop.sourceOrigin
@@ -388,18 +369,69 @@ private fun Modifier.liquidGlassElement(
                     }
                 }
 
-                if (highlight > 0f && borderPx > 0f && glassSize.minDimension > borderPx) {
-                    drawRoundRect(
-                        brush = rimLight,
-                        topLeft = Offset(borderPx / 2f, borderPx / 2f),
-                        size = Size(glassSize.width - borderPx, glassSize.height - borderPx),
-                        cornerRadius = CornerRadius((radiusPx - borderPx / 2f).coerceAtLeast(0f)),
-                        style = Stroke(width = borderPx)
-                    )
-                }
+                if (highlight > 0f) drawGlassRim(rimLight, radiusPx, borderPx)
                 drawContent()
             }
         }
+}
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private class GlassLens {
+    private val shader = RuntimeShader(REFRACTION_SHADER_AGSL)
+
+    fun effect(
+        size: Size,
+        inset: Float,
+        radius: Float,
+        height: Float,
+        amount: Float,
+        dispersion: Float,
+        style: LiquidGlassStyle
+    ): AndroidRenderEffect {
+        shader.setFloatUniform("glassSize", size.width, size.height)
+        shader.setFloatUniform("sampleInset", inset)
+        shader.setFloatUniform("cornerRadius", radius)
+        shader.setFloatUniform("refractionHeight", height)
+        shader.setFloatUniform("refractionAmount", amount)
+        shader.setFloatUniform("depthEffect", if (style.depthEffect) 1f else 0f)
+        shader.setFloatUniform("dispersionStrength", dispersion)
+        shader.setFloatUniform("mirrorBackdropAtBounds", if (style.mirrorBackdropAtBounds) 1f else 0f)
+        return AndroidRenderEffect.createRuntimeShaderEffect(shader, "content")
+    }
+}
+
+private fun Modifier.liquidGlassOverlay(style: LiquidGlassStyle): Modifier = drawWithCache {
+    val radius = style.cornerRadius.toPx().coerceIn(0f, size.minDimension / 2f)
+    val borderWidth = style.borderWidth.toPx()
+    val highlight = style.highlightAlpha.coerceIn(0f, 1f)
+    val rimLight = glassRimLight(size, highlight)
+    onDrawWithContent {
+        if (style.tintAlpha > 0f) {
+            drawRoundRect(style.tintColor, cornerRadius = CornerRadius(radius), alpha = style.tintAlpha)
+        }
+        if (highlight > 0f) drawGlassRim(rimLight, radius, borderWidth)
+        drawContent()
+    }
+}
+
+private fun glassRimLight(size: Size, highlight: Float): Brush = Brush.linearGradient(
+    0f to Color.White.copy(alpha = highlight),
+    0.30f to Color.White.copy(alpha = highlight * 0.28f),
+    0.56f to Color.White.copy(alpha = highlight * 0.08f),
+    0.83f to Color.White.copy(alpha = highlight * 0.62f),
+    1f to Color.White.copy(alpha = highlight * 0.8f),
+    end = Offset(size.width, size.height)
+)
+
+private fun DrawScope.drawGlassRim(brightness: Brush, radius: Float, width: Float) {
+    if (width <= 0f || size.minDimension <= width) return
+    drawRoundRect(
+        brush = brightness,
+        topLeft = Offset(width / 2f, width / 2f),
+        size = Size(size.width - width, size.height - width),
+        cornerRadius = CornerRadius((radius - width / 2f).coerceAtLeast(0f)),
+        style = Stroke(width = width)
+    )
 }
 
 // 以真实背景边缘镜像延拓采样层，再做模糊和折射，避免插入透明像素。

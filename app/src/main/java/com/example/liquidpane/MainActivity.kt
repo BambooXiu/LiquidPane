@@ -12,6 +12,8 @@
 
 package com.example.liquidpane
 
+import android.content.pm.ApplicationInfo
+import android.graphics.BitmapFactory
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -27,6 +29,7 @@ import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -47,6 +50,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -68,6 +73,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -81,11 +87,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.imageResource
@@ -96,27 +104,38 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.liquidpane.liquidglass.LiquidGlassBackdrop
 import com.example.liquidpane.liquidglass.LiquidGlassStyle
-import com.example.liquidpane.liquidglass.liquidGlass
+import com.example.liquidpane.liquidglass.compat.PhotoPlacement
+import com.example.liquidpane.liquidglass.compat.PhotoSize
+import com.example.liquidpane.liquidglass.compat.PixelRect
+import com.example.liquidpane.liquidglass.compat.cardPhotoPlacements
+import com.example.liquidpane.liquidglass.compat.centerCrop
 import com.example.liquidpane.liquidglass.liquidGlassSource
 import com.example.liquidpane.liquidglass.rememberLiquidGlassBackdrop
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlin.math.abs
-import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val debugBackend = if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            intent.getStringExtra("glass_backend")
+        } else {
+            null
+        }
         setContent {
             MaterialTheme {
-                LiquidPaneApp()
+                LiquidPaneApp(debugBackend)
             }
         }
     }
 }
 
 private val glassButtonSize = 92.dp
+private val normalizedOffsetSaver = listSaver<Offset, Float>(
+    save = { listOf(it.x, it.y) },
+    restore = { Offset(it[0], it[1]) }
+)
 
 private val defaultSceneStyles = listOf(
     LiquidGlassStyle(
@@ -156,18 +175,19 @@ private val defaultSceneStyles = listOf(
 )
 
 @Composable
-fun LiquidPaneApp() {
+fun LiquidPaneApp(debugBackend: String? = null) {
     var selectedScene by rememberSaveable { mutableIntStateOf(0) }
     var controlsExpanded by rememberSaveable { mutableStateOf(false) }
     val styles = defaultSceneStyles.map { rememberGlassStyle(it) }
     var style by styles[selectedScene]
+    val session = remember(selectedScene, debugBackend) { GlassSceneSession(debugBackend) }
 
     Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF101014)) {
         Box(Modifier.fillMaxSize()) {
             when (selectedScene) {
-                0 -> CardExampleScene(style)
-                1 -> FloatingButtonScene(style)
-                else -> BottomNavigationScene(style)
+                0 -> CardExampleScene(style, session)
+                1 -> FloatingButtonScene(style, session)
+                else -> BottomNavigationScene(style, session)
             }
 
             Column(
@@ -194,6 +214,7 @@ fun LiquidPaneApp() {
 
                     GlassControls(
                         style = style,
+                        backend = session.backend,
                         default = defaultSceneStyles[selectedScene],
                         expanded = controlsExpanded,
                         onExpandedChange = { controlsExpanded = it },
@@ -214,24 +235,43 @@ fun LiquidPaneApp() {
 // ============================================================================================
 
 private const val CardHorizontalPanLimit = 0.24f
-private val cardPhotos = listOf(
-    R.drawable.landscape_lake_louise,
-    R.drawable.landscape_banff,
-    R.drawable.landscape_waterfall,
-    R.drawable.landscape_canyon,
-    R.drawable.landscape_coast
+private val cardBackgrounds = listOf(
+    R.drawable.glass_test_gray,
+    R.drawable.glass_test_detail,
+    R.drawable.glass_test_grid,
+    R.drawable.glass_test_color,
+    R.drawable.landscape_canyon
 )
 
 @Composable
-private fun CardExampleScene(style: LiquidGlassStyle) {
+private fun CardExampleScene(style: LiquidGlassStyle, session: GlassSceneSession) {
     val backdrop = rememberLiquidGlassBackdrop()
     // 横坐标以视口宽度为单位，纵坐标以一张照片的高度为单位。
-    var pan by remember { mutableStateOf(Offset(0f, 0.42f)) }
+    var pan by rememberSaveable(stateSaver = normalizedOffsetSaver) {
+        mutableStateOf(Offset(0f, 0.42f))
+    }
+    val firstPhoto by remember { derivedStateOf { pan.y.toInt() } }
+    // 保留低分辨率照片作为 Surface 重建时的占位，回退后再补回原尺寸。
+    val photos = rememberCardPhotos(firstPhoto, preview = session.usePhotoRenderer)
+    val resourceSizes = if (session.usePhotoRenderer) rememberPhotoSizes(cardBackgrounds) else emptyMap()
+    val photoSizes = remember(photos) { photos.mapValues { (_, photo) -> PhotoSize(photo.width, photo.height) } }
+    val placements: (PixelRect) -> List<PhotoPlacement> = { viewport ->
+        val current = pan
+        cardPhotoPlacements(viewport, cardBackgrounds, photoSizes, current.x, current.y, CardHorizontalPanLimit)
+    }
+    val resourceSizesByIndex = remember(resourceSizes) {
+        cardBackgrounds.mapIndexedNotNull { index, id -> resourceSizes[id]?.let { index to it } }.toMap()
+    }
+    val renderPlacements: (PixelRect) -> List<PhotoPlacement> = { viewport ->
+        val current = pan
+        cardPhotoPlacements(viewport, cardBackgrounds, resourceSizesByIndex, current.x, current.y, CardHorizontalPanLimit)
+    }
     val textShadow = Shadow(Color.Black.copy(alpha = 0.8f), offset = Offset(0f, 1f), blurRadius = 5f)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .onGloballyPositioned(session::positionScene)
             .pointerInput(Unit) {
                 detectDragGestures { change, dragAmount ->
                     change.consume()
@@ -239,16 +279,15 @@ private fun CardExampleScene(style: LiquidGlassStyle) {
                         x = (pan.x + dragAmount.x / size.width)
                             .coerceIn(-CardHorizontalPanLimit, CardHorizontalPanLimit),
                         y = (pan.y - dragAmount.y / size.height)
-                            .coerceIn(0f, cardPhotos.lastIndex.toFloat())
+                            .coerceIn(0f, cardBackgrounds.lastIndex.toFloat())
                     )
                 }
             }
     ) {
-        CardBackdrop(
-            backdrop = backdrop,
-            pan = { pan },
-            modifier = Modifier.matchParentSize()
-        )
+        if (session.backend != GlassBackend.Gles) {
+            CardBackdrop(backdrop, photos, placements, Modifier.matchParentSize())
+        }
+        CompatPhotoLayer(session, style, cardBackgrounds, renderPlacements)
 
         // ---- 玻璃卡片：叠加在背景之上 ----
         Column(
@@ -256,8 +295,12 @@ private fun CardExampleScene(style: LiquidGlassStyle) {
                 .align(Alignment.Center)
                 .fillMaxWidth()
                 .padding(horizontal = 32.dp)
-                .shadow(12.dp, RoundedCornerShape(style.cornerRadius), clip = false)
-                .liquidGlass(backdrop, style)
+                .then(
+                    if (session.backend == GlassBackend.Gles) Modifier
+                    else Modifier.shadow(12.dp, RoundedCornerShape(style.cornerRadius), clip = false)
+                )
+                // 系统模糊需要在有照片可采样后再初始化。
+                .sceneGlass(session, backdrop, style, backdropAvailable = photos.isNotEmpty())
                 .padding(24.dp)
         ) {
             Text(
@@ -267,7 +310,7 @@ private fun CardExampleScene(style: LiquidGlassStyle) {
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "拖动连续风景照，观察画面经过玻璃边缘时的折射和色散。",
+                text = "拖动灰阶、网格和细字测试图，观察玻璃的模糊和折射。",
                 color = Color.White,
                 style = MaterialTheme.typography.bodyMedium.copy(shadow = textShadow)
             )
@@ -275,66 +318,61 @@ private fun CardExampleScene(style: LiquidGlassStyle) {
     }
 }
 
-@Composable
-private fun CardBackdrop(
-    backdrop: LiquidGlassBackdrop,
-    pan: () -> Offset,
-    modifier: Modifier
-) {
-    val resources = LocalContext.current.resources
-    val firstPhoto by remember(pan) { derivedStateOf { pan().y.toInt() } }
-    var photos by remember(resources) { mutableStateOf<Map<Int, ImageBitmap>>(emptyMap()) }
+private data class CardPhoto(val image: ImageBitmap, val preview: Boolean)
 
-    LaunchedEffect(resources, firstPhoto) {
+@Composable
+private fun rememberCardPhotos(firstPhoto: Int, preview: Boolean): Map<Int, ImageBitmap> {
+    val resources = LocalContext.current.resources
+    var photos by remember(resources) { mutableStateOf<Map<Int, CardPhoto>>(emptyMap()) }
+    LaunchedEffect(resources, firstPhoto, preview) {
         val nearby = listOf(firstPhoto, firstPhoto + 1, firstPhoto - 1, firstPhoto + 2)
-            .filter { it in cardPhotos.indices }
+            .filter { it in cardBackgrounds.indices }
         val retained = photos.filterKeys { it in nearby }.toMutableMap()
         if (retained.isNotEmpty()) photos = retained.toMap()
         for (index in nearby) {
-            if (index in retained) continue
-            retained[index] = withContext(Dispatchers.IO) {
-                ImageBitmap.imageResource(resources, cardPhotos[index])
+            if (retained[index]?.preview == preview) continue
+            val photo = withContext(Dispatchers.IO) {
+                if (preview) {
+                    val options = BitmapFactory.Options().apply {
+                        inScaled = false
+                        inSampleSize = 2
+                    }
+                    BitmapFactory.decodeResource(resources, cardBackgrounds[index], options).asImageBitmap()
+                } else {
+                    ImageBitmap.imageResource(resources, cardBackgrounds[index])
+                }
             }
+            retained[index] = CardPhoto(photo, preview)
             photos = retained.toMap()
         }
     }
+    return remember(photos) { photos.mapValues { (_, photo) -> photo.image } }
+}
 
+@Composable
+private fun CardBackdrop(
+    backdrop: LiquidGlassBackdrop,
+    photos: Map<Int, ImageBitmap>,
+    placements: (PixelRect) -> List<PhotoPlacement>,
+    modifier: Modifier
+) {
+    val byResource = remember(photos) { photos.mapKeys { (index, _) -> cardBackgrounds[index] } }
     Box(
         modifier
             .liquidGlassSource(backdrop)
             .drawWithCache {
-                val panelHeight = size.height.roundToInt().coerceAtLeast(1)
-                val coverWidth = size.width * (1f + 2f * CardHorizontalPanLimit)
-                val loadedPhotos = photos
-                val drawSizes = loadedPhotos.mapValues { (_, photo) ->
-                    val scale = maxOf(coverWidth / photo.width, panelHeight.toFloat() / photo.height)
-                    IntSize(ceil(photo.width * scale).toInt(), ceil(photo.height * scale).toInt())
-                }
-
+                val viewport = PixelRect(0f, 0f, size.width, size.height)
                 onDrawBehind {
-                    val position = pan()
-                    val scrollPx = (position.y * panelHeight).roundToInt()
-                    val first = scrollPx / panelHeight
-                    val last = minOf(first + 1, cardPhotos.lastIndex)
-                    clipRect {
-                        for (index in first..last) {
-                            val panelTop = index * panelHeight - scrollPx
-                            // 快速拖到尚未载入的照片时，先显示最近的已载入照片。
-                            val sourceIndex = if (index in loadedPhotos) index else {
-                                loadedPhotos.keys.minByOrNull { abs(it - index) } ?: continue
-                            }
-                            val photoSize = drawSizes.getValue(sourceIndex)
-                            val left = (size.width - photoSize.width) / 2f + position.x * size.width
-                            val top = panelTop + (panelHeight - photoSize.height) / 2f
-                            // 只绘制可见的两张照片，按照整数像素裁剪接缝。
-                            clipRect(top = panelTop.toFloat(), bottom = (panelTop + panelHeight).toFloat()) {
-                                drawImage(
-                                    image = loadedPhotos.getValue(sourceIndex),
-                                    dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
-                                    dstSize = photoSize,
-                                    filterQuality = FilterQuality.Medium
-                                )
-                            }
+                    for (placement in placements(viewport)) {
+                        val photo = byResource.getValue(placement.resourceId)
+                        val image = placement.destination
+                        clipRect(top = placement.clip.top, bottom = placement.clip.bottom) {
+                            drawImage(
+                                image = photo,
+                                dstOffset = IntOffset(image.left.roundToInt(), image.top.roundToInt()),
+                                dstSize = IntSize(image.width.roundToInt(), image.height.roundToInt()),
+                                filterQuality = FilterQuality.Medium
+                            )
                         }
                     }
                 }
@@ -347,13 +385,22 @@ private fun CardBackdrop(
 // ============================================================================================
 
 @Composable
-private fun FloatingButtonScene(style: LiquidGlassStyle) {
+private fun FloatingButtonScene(style: LiquidGlassStyle, session: GlassSceneSession) {
     val backdrop = rememberLiquidGlassBackdrop()
-    var position by remember { mutableStateOf(Offset(0.55f, 0.37f)) }
+    var position by rememberSaveable(stateSaver = normalizedOffsetSaver) {
+        mutableStateOf(Offset(0.55f, 0.37f))
+    }
     var pressed by remember { mutableStateOf(false) }
 
-    Box(Modifier.fillMaxSize()) {
-        LandscapeBackdrop(backdrop)
+    val list = rememberLazyListState()
+    val renderedStyle = if (pressed) {
+        style.copy(highlightAlpha = (style.highlightAlpha * (0.93f / 0.80f)).coerceAtMost(1f))
+    } else {
+        style
+    }
+    Box(Modifier.fillMaxSize().onGloballyPositioned(session::positionScene)) {
+        CompatGalleryLayer(session, renderedStyle, list, buttonBackgrounds)
+        GalleryBackdrop(backdrop, list, buttonBackgrounds, session.backend != GlassBackend.Gles)
         Surface(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -395,12 +442,13 @@ private fun FloatingButtonScene(style: LiquidGlassStyle) {
                 .size(glassButtonSize)
             LiquidGlassFab(
                 backdrop = backdrop,
-                style = style,
+                style = renderedStyle,
+                session = session,
                 pressed = pressed,
                 modifier = buttonFrame
             )
 
-            // 独立裁剪触摸层。玻璃图层仍可在按钮外取样，透明圆角也能开始滚动照片。
+            // 独立裁剪触摸层。玻璃图层仍可在按钮外取样，透明圆角也能开始滚动背景。
             Box(
                 buttonFrame.clip(CircleShape)
                     .pointerInput(travel) {
@@ -432,6 +480,7 @@ private fun FloatingButtonScene(style: LiquidGlassStyle) {
 private fun LiquidGlassFab(
     backdrop: LiquidGlassBackdrop,
     style: LiquidGlassStyle,
+    session: GlassSceneSession,
     pressed: Boolean,
     modifier: Modifier
 ) {
@@ -444,15 +493,13 @@ private fun LiquidGlassFab(
         label = "glass_button_press"
     )
 
-    val renderedStyle = if (pressed) {
-        style.copy(highlightAlpha = (style.highlightAlpha * (0.93f / 0.80f)).coerceAtMost(1f))
-    } else {
-        style
-    }
     Box(
         modifier = modifier
-            .shadow(10.dp, CircleShape, clip = false)
-            .liquidGlass(backdrop, renderedStyle),
+            .then(
+                if (session.backend == GlassBackend.Gles) Modifier
+                else Modifier.shadow(10.dp, CircleShape, clip = false)
+            )
+            .sceneGlass(session, backdrop, style),
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -466,7 +513,7 @@ private fun LiquidGlassFab(
 
 // ============================================================================================
 // 场景 3：底部导航示例（Bottom Navigation）
-// 一条横跨屏幕底部的玻璃导航栏，背后是无间距拼接的风景照。
+// 一条横跨屏幕底部的玻璃导航栏，背后是无间距拼接的测试图。
 // ============================================================================================
 
 private data class NavItem(val label: String, val icon: ImageVector)
@@ -478,20 +525,30 @@ private val navItems = listOf(
     NavItem("设置", Icons.Filled.Settings)
 )
 
-private val galleryPhotos = listOf(
-    R.drawable.landscape_banff,
-    R.drawable.landscape_waterfall,
-    R.drawable.landscape_canyon,
-    R.drawable.landscape_coast
+private val buttonBackgrounds = listOf(
+    R.drawable.glass_test_grid,
+    R.drawable.glass_test_color,
+    R.drawable.glass_test_detail,
+    R.drawable.landscape_canyon
+)
+
+private val navigationBackgrounds = listOf(
+    R.drawable.glass_test_color,
+    R.drawable.glass_test_gray,
+    R.drawable.glass_test_detail,
+    R.drawable.glass_test_grid,
+    R.drawable.landscape_canyon
 )
 
 @Composable
-private fun BottomNavigationScene(style: LiquidGlassStyle) {
+private fun BottomNavigationScene(style: LiquidGlassStyle, session: GlassSceneSession) {
     val backdrop = rememberLiquidGlassBackdrop()
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        LandscapeBackdrop(backdrop)
+    val list = rememberLazyListState()
+    Box(Modifier.fillMaxSize().onGloballyPositioned(session::positionScene)) {
+        CompatGalleryLayer(session, style, list, navigationBackgrounds)
+        GalleryBackdrop(backdrop, list, navigationBackgrounds, session.backend != GlassBackend.Gles)
 
         // ---- 底部玻璃导航栏 ----
         Row(
@@ -501,7 +558,7 @@ private fun BottomNavigationScene(style: LiquidGlassStyle) {
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp, vertical = 20.dp)
                 .height(72.dp)
-                .liquidGlass(backdrop, style)
+                .sceneGlass(session, backdrop, style)
                 .selectableGroup(),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -536,21 +593,69 @@ private fun BottomNavigationScene(style: LiquidGlassStyle) {
 }
 
 @Composable
-private fun LandscapeBackdrop(backdrop: LiquidGlassBackdrop) {
+private fun GalleryBackdrop(
+    backdrop: LiquidGlassBackdrop,
+    list: LazyListState,
+    backgrounds: List<Int>,
+    showImages: Boolean
+) {
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .liquidGlassSource(backdrop)
+        state = list,
+        modifier = Modifier.fillMaxSize().then(
+            if (showImages) Modifier.liquidGlassSource(backdrop) else Modifier
+        )
     ) {
-        items(galleryPhotos, key = { it }) { photo ->
-            Image(
-                painter = painterResource(photo),
-                contentDescription = null,
-                modifier = Modifier.fillMaxWidth().fillParentMaxHeight(),
-                contentScale = ContentScale.Crop
-            )
+        items(backgrounds, key = { it }) { image ->
+            val item = Modifier.fillMaxWidth().fillParentMaxHeight()
+            if (showImages) {
+                Image(painterResource(image), null, item, contentScale = ContentScale.Crop)
+            } else {
+                Spacer(item)
+            }
         }
     }
+}
+
+@Composable
+private fun BoxScope.CompatGalleryLayer(
+    session: GlassSceneSession,
+    style: LiquidGlassStyle,
+    list: LazyListState,
+    backgrounds: List<Int>
+) {
+    if (!session.usePhotoRenderer) return
+    val sizes = rememberPhotoSizes(backgrounds)
+    CompatPhotoLayer(session, style, backgrounds) { viewport ->
+        list.layoutInfo.visibleItemsInfo.mapNotNull { item ->
+            val id = backgrounds[item.index]
+            val size = sizes[id] ?: return@mapNotNull null
+            val top = item.offset.toFloat()
+            val bottom = top + item.size
+            val clip = PixelRect(0f, top.coerceAtLeast(0f), viewport.width, bottom.coerceAtMost(viewport.height))
+            if (clip.height <= 0f || size.width <= 0 || size.height <= 0) return@mapNotNull null
+            val row = PixelRect(0f, top, viewport.width, bottom)
+            PhotoPlacement(id, centerCrop(size.width, size.height, row), clip)
+        }
+    }
+}
+
+@Composable
+private fun rememberPhotoSizes(ids: List<Int>): Map<Int, PhotoSize> {
+    val resources = LocalContext.current.resources
+    var sizes by remember(resources) { mutableStateOf<Map<Int, PhotoSize>>(emptyMap()) }
+    LaunchedEffect(resources, ids) {
+        sizes = withContext(Dispatchers.IO) {
+            ids.associateWith { id ->
+                val bounds = BitmapFactory.Options().apply {
+                    inScaled = false
+                    inJustDecodeBounds = true
+                }
+                BitmapFactory.decodeResource(resources, id, bounds)
+                PhotoSize(bounds.outWidth, bounds.outHeight)
+            }
+        }
+    }
+    return sizes
 }
 
 private val sceneNames = listOf("卡片", "悬浮按钮", "底部导航")

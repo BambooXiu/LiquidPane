@@ -124,6 +124,7 @@ private fun LiquidGlassStyle.toKotlin(): String = buildString {
 @Composable
 internal fun GlassControls(
     style: LiquidGlassStyle,
+    backend: GlassBackend,
     default: LiquidGlassStyle,
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
@@ -144,7 +145,11 @@ internal fun GlassControls(
             contentColor = Color.White
         ) {
             Text(
-                "调节参数",
+                if (backend == GlassBackend.SystemBlur || backend == GlassBackend.Overlay) {
+                    "调节参数 · 兼容模式"
+                } else {
+                    "调节参数"
+                },
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                 style = MaterialTheme.typography.labelLarge
             )
@@ -186,6 +191,12 @@ internal fun GlassControls(
                 ) { Text("复制") }
                 TextButton(onClick = { onExpandedChange(false) }, colors = actions) { Text("收起") }
             }
+            Text(
+                backend.label,
+                modifier = Modifier.padding(start = 14.dp, bottom = 6.dp),
+                style = MaterialTheme.typography.labelSmall,
+                color = accent
+            )
             HorizontalDivider(color = Color(0xFF374559))
             val sliderColors = SliderDefaults.colors(
                 thumbColor = accent,
@@ -212,6 +223,7 @@ internal fun GlassControls(
                         )
                         Slider(
                             value = value,
+                            enabled = backend.applies(parameter.property),
                             onValueChange = { raw ->
                                 val next = parameter.snap(raw)
                                 updateStyle { current ->
