@@ -2,6 +2,7 @@ package com.example.liquidpane
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -132,7 +134,6 @@ internal fun GlassControls(
     maxPanelHeight: Dp,
     modifier: Modifier = Modifier
 ) {
-    val scrollState = rememberScrollState()
     val panelColor = Color(0xF2141D2B)
     val accent = Color(0xFFB9D8FF)
 
@@ -157,7 +158,11 @@ internal fun GlassControls(
         return
     }
 
-    val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
+    val scrollState = rememberScrollState()
+    // 空间不足时让标题也能滚动，为完整滑条让出空间。
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val scrollWholePanel = maxPanelHeight < 144.dp * fontScale
+    val clipboard = LocalContext.current.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
     val actions = ButtonDefaults.textButtonColors(
         contentColor = accent,
         disabledContentColor = Color(0xFF8090A4)
@@ -168,7 +173,7 @@ internal fun GlassControls(
         color = panelColor,
         contentColor = Color.White
     ) {
-        Column {
+        Column(if (scrollWholePanel) Modifier.verticalScroll(scrollState) else Modifier) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -185,8 +190,9 @@ internal fun GlassControls(
                 ) { Text("恢复默认") }
                 TextButton(
                     onClick = {
-                        clipboard.setPrimaryClip(ClipData.newPlainText("LiquidGlassStyle", style.toKotlin()))
+                        clipboard?.setPrimaryClip(ClipData.newPlainText("LiquidGlassStyle", style.toKotlin()))
                     },
+                    enabled = clipboard != null,
                     colors = actions
                 ) { Text("复制") }
                 TextButton(onClick = { onExpandedChange(false) }, colors = actions) { Text("收起") }
@@ -205,10 +211,12 @@ internal fun GlassControls(
                 activeTickColor = Color.Transparent,
                 inactiveTickColor = Color.Transparent
             )
-            Column(
+            val slidersModifier = if (scrollWholePanel) {
+                Modifier
+            } else {
                 Modifier.weight(1f, fill = false).verticalScroll(scrollState)
-                    .padding(horizontal = 14.dp, vertical = 4.dp)
-            ) {
+            }
+            Column(slidersModifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
                 for (parameter in glassParameters) {
                     val value = parameter.read(style)
                     val displayValue = parameter.display(value)

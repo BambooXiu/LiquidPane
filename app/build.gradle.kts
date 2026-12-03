@@ -12,8 +12,8 @@ android {
 
     defaultConfig {
         applicationId = "com.example.liquidpane"
-        // Android 11 起使用 GLES 兼容后端，Android 13 起保留 AGSL。
-        minSdk = 30
+        // Android 5.0–12L 使用 GLES 兼容后端，Android 13 起默认使用 AGSL。
+        minSdk = 21
         targetSdk = 35
         versionCode = 1
         versionName = "1.0"

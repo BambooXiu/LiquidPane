@@ -49,8 +49,10 @@ import android.graphics.RuntimeShader
 import android.graphics.RenderEffect as AndroidRenderEffect
 import android.graphics.Shader
 import android.os.Build
+import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -273,25 +275,47 @@ private const val REFRACTION_SHADER_AGSL = """
  *                 挂到背景容器上的背景快照状态。
  * @param style 效果参数，见 [LiquidGlassStyle] 各字段注释。
  */
-@SuppressLint("ObsoleteSdkInt") // 独立移植时支持更低的 minSdk。
 fun Modifier.liquidGlass(
     backdrop: LiquidGlassBackdrop,
     style: LiquidGlassStyle = LiquidGlassStyle()
+): Modifier = liquidGlass(backdrop, style, onRefractionFailure = null)
+
+@SuppressLint("ObsoleteSdkInt") // 独立移植时支持更低的 minSdk。
+internal fun Modifier.liquidGlass(
+    backdrop: LiquidGlassBackdrop,
+    style: LiquidGlassStyle,
+    onRefractionFailure: (() -> Unit)?
 ): Modifier {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return liquidGlassOverlay(style)
-    return liquidGlassElement(backdrop, style)
+    return liquidGlassElement(backdrop, style, onRefractionFailure)
 }
 
 @RequiresApi(Build.VERSION_CODES.S)
 @SuppressLint("ObsoleteSdkInt") // API 31–32 只使用模糊和调色。
 private fun Modifier.liquidGlassElement(
     backdrop: LiquidGlassBackdrop,
-    style: LiquidGlassStyle
+    style: LiquidGlassStyle,
+    onRefractionFailure: (() -> Unit)?
 ): Modifier = composed {
     var glassOrigin by remember { mutableStateOf<Offset?>(null) }
     val glassLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
-    val lens = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) GlassLens() else null
+    val lens = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        style.refractionHeight.value > 0f && style.refractionAmount.value != 0f
+    ) {
+        val refraction = remember {
+            try {
+                GlassLens()
+            } catch (error: RuntimeException) {
+                Log.w("LiquidGlass", "折射着色器初始化失败，将使用系统模糊", error)
+                null
+            }
+        }
+        if (refraction == null && onRefractionFailure != null) {
+            SideEffect { onRefractionFailure() }
+        }
+        refraction
+    } else {
+        null
     }
 
     this

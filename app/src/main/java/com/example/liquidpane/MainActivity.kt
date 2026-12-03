@@ -13,8 +13,11 @@
 package com.example.liquidpane
 
 import android.content.pm.ApplicationInfo
+import android.content.res.Resources
 import android.graphics.BitmapFactory
+import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.Spring
@@ -75,6 +78,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,7 +100,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.IntOffset
@@ -109,8 +112,10 @@ import com.example.liquidpane.liquidglass.compat.PhotoSize
 import com.example.liquidpane.liquidglass.compat.PixelRect
 import com.example.liquidpane.liquidglass.compat.cardPhotoPlacements
 import com.example.liquidpane.liquidglass.compat.centerCrop
+import com.example.liquidpane.liquidglass.compat.decodePhotoResource
 import com.example.liquidpane.liquidglass.liquidGlassSource
 import com.example.liquidpane.liquidglass.rememberLiquidGlassBackdrop
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -181,13 +186,16 @@ fun LiquidPaneApp(debugBackend: String? = null) {
     val styles = defaultSceneStyles.map { rememberGlassStyle(it) }
     var style by styles[selectedScene]
     val session = remember(selectedScene, debugBackend) { GlassSceneSession(debugBackend) }
+    val sceneStates = rememberSaveableStateHolder()
 
     Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF101014)) {
         Box(Modifier.fillMaxSize()) {
-            when (selectedScene) {
-                0 -> CardExampleScene(style, session)
-                1 -> FloatingButtonScene(style, session)
-                else -> BottomNavigationScene(style, session)
+            sceneStates.SaveableStateProvider(selectedScene) {
+                when (selectedScene) {
+                    0 -> CardExampleScene(style, session)
+                    1 -> FloatingButtonScene(style, session)
+                    else -> BottomNavigationScene(style, session)
+                }
             }
 
             Column(
@@ -204,12 +212,16 @@ fun LiquidPaneApp(debugBackend: String? = null) {
                         1 -> 56.dp
                         else -> 104.dp
                     }
-                    // 先留出调参标题和至少一条滑条的高度，剩余空间再让给预览。
-                    val minControlsHeight = if (controlsExpanded) 104.dp else 48.dp
+                    val minControlsHeight = if (controlsExpanded) {
+                        val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+                        (104.dp * fontScale).coerceAtMost(344.dp)
+                    } else {
+                        48.dp
+                    }
                     val bottomPadding = previewClearance
                         .coerceAtMost((maxHeight - minControlsHeight).coerceAtLeast(0.dp))
                     val panelHeight = (maxHeight * 0.44f)
-                        .coerceIn(104.dp, 344.dp)
+                        .coerceIn(minControlsHeight, 344.dp)
                         .coerceAtMost(maxHeight - bottomPadding)
 
                     GlassControls(
@@ -251,8 +263,11 @@ private fun CardExampleScene(style: LiquidGlassStyle, session: GlassSceneSession
         mutableStateOf(Offset(0f, 0.42f))
     }
     val firstPhoto by remember { derivedStateOf { pan.y.toInt() } }
-    // 保留低分辨率照片作为 Surface 重建时的占位，回退后再补回原尺寸。
-    val photos = rememberCardPhotos(firstPhoto, preview = session.usePhotoRenderer)
+    // 保留低分辨率照片作为 Surface 重建时的占位，旧系统回退时继续使用受内存限制的位图。
+    val photos = rememberCardPhotos(
+        firstPhoto,
+        preview = session.usePhotoRenderer || Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+    )
     val resourceSizes = if (session.usePhotoRenderer) rememberPhotoSizes(cardBackgrounds) else emptyMap()
     val photoSizes = remember(photos) { photos.mapValues { (_, photo) -> PhotoSize(photo.width, photo.height) } }
     val placements: (PixelRect) -> List<PhotoPlacement> = { viewport ->
@@ -331,22 +346,29 @@ private fun rememberCardPhotos(firstPhoto: Int, preview: Boolean): Map<Int, Imag
         if (retained.isNotEmpty()) photos = retained.toMap()
         for (index in nearby) {
             if (retained[index]?.preview == preview) continue
-            val photo = withContext(Dispatchers.IO) {
-                if (preview) {
-                    val options = BitmapFactory.Options().apply {
-                        inScaled = false
-                        inSampleSize = 2
-                    }
-                    BitmapFactory.decodeResource(resources, cardBackgrounds[index], options).asImageBitmap()
-                } else {
-                    ImageBitmap.imageResource(resources, cardBackgrounds[index])
-                }
-            }
+            val photo = loadBackdropPhoto(
+                resources, cardBackgrounds[index], minimumSample = if (preview) 2 else 1
+            ) ?: continue
             retained[index] = CardPhoto(photo, preview)
             photos = retained.toMap()
         }
     }
     return remember(photos) { photos.mapValues { (_, photo) -> photo.image } }
+}
+
+private suspend fun loadBackdropPhoto(
+    resources: Resources,
+    id: Int,
+    minimumSample: Int = 1
+): ImageBitmap? = withContext(Dispatchers.IO) {
+    try {
+        decodePhotoResource(resources, id, minimumSample = minimumSample).asImageBitmap()
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: RuntimeException) {
+        Log.w("LiquidPane", "背景照片加载失败：$id", error)
+        null
+    }
 }
 
 @Composable
@@ -607,10 +629,19 @@ private fun GalleryBackdrop(
     ) {
         items(backgrounds, key = { it }) { image ->
             val item = Modifier.fillMaxWidth().fillParentMaxHeight()
-            if (showImages) {
-                Image(painterResource(image), null, item, contentScale = ContentScale.Crop)
-            } else {
+            if (!showImages) {
                 Spacer(item)
+            } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                val resources = LocalContext.current.resources
+                var bitmap by remember(resources, image) { mutableStateOf<ImageBitmap?>(null) }
+                LaunchedEffect(resources, image) {
+                    bitmap = loadBackdropPhoto(resources, image)
+                }
+                val loaded = bitmap
+                if (loaded == null) Spacer(item)
+                else Image(loaded, null, item, contentScale = ContentScale.Crop)
+            } else {
+                Image(painterResource(image), null, item, contentScale = ContentScale.Crop)
             }
         }
     }

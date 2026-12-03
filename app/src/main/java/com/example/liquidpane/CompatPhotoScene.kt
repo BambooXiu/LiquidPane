@@ -59,8 +59,9 @@ internal class GlassSceneSession(debugBackend: String?) {
     var failed by mutableStateOf(false)
     val usePhotoRenderer: Boolean get() = requested == GlassBackend.Gles && !failed
     val backend: GlassBackend
-        get() = when (requested) {
-            GlassBackend.Gles -> if (ready && !failed) GlassBackend.Gles else fallback
+        get() = when {
+            failed -> fallback
+            requested == GlassBackend.Gles && !ready -> fallback
             else -> requested
         }
 
@@ -114,7 +115,8 @@ internal fun Modifier.sceneGlass(
     val positioned = if (session.usePhotoRenderer) onGloballyPositioned(session::positionGlass) else this
     return when (session.backend) {
         GlassBackend.Gles -> positioned
-        GlassBackend.Agsl, GlassBackend.Overlay -> positioned.liquidGlass(backdrop, style)
+        GlassBackend.Agsl -> positioned.liquidGlass(backdrop, style) { session.failed = true }
+        GlassBackend.Overlay -> positioned.liquidGlass(backdrop, style)
         GlassBackend.SystemBlur -> if (backdropAvailable) {
             positioned.liquidGlass(backdrop, style.copy(refractionAmount = 0.dp))
         } else {

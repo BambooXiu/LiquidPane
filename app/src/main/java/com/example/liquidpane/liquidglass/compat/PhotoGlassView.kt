@@ -3,7 +3,6 @@ package com.example.liquidpane.liquidglass.compat
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.SurfaceTexture
 import android.opengl.EGL14
 import android.opengl.EGLConfig
@@ -96,44 +95,41 @@ internal class PhotoGlassView(
         decoding = true
         val limit = minOf(target.textureLimit, maxOf(frame.width, frame.height) * 3 / 2)
         decoder.execute {
-            val result = runCatching { decodePhoto(id, limit) }
-            worker.post {
+            val result = runCatching { decodePhotoResource(resources, id, longEdgeLimit = limit) }
+            val posted = worker.post {
                 decoding = false
-                val current = window ?: return@post
+                val current = window
+                if (current == null || current.texture !== activeTexture || current.texture !== target.texture) {
+                    result.getOrNull()?.recycle()
+                    if (current != null) guard(current.texture) { drawLatest() }
+                    return@post
+                }
                 guard(current.texture) {
-                    if (current.texture === target.texture) {
-                        photos[id] = result.getOrThrow()
-                        trimDecodedPhotos()
-                    }
+                    photos[id] = result.getOrThrow()
+                    trimDecodedPhotos()
                     drawLatest()
                 }
             }
+            if (!posted) result.getOrNull()?.recycle()
         }
     }
 
     private fun trimDecodedPhotos() {
         val visible = latest.get()?.photos.orEmpty().map { it.resourceId }.toSet()
-        val iterator = photos.keys.iterator()
+        val iterator = photos.entries.iterator()
         while (photos.size > 4 && iterator.hasNext()) {
-            if (iterator.next() !in visible) iterator.remove()
+            val photo = iterator.next()
+            if (photo.key !in visible) {
+                photo.value.recycle()
+                iterator.remove()
+            }
         }
     }
 
-    private fun decodePhoto(id: Int, limit: Int): Bitmap {
-        val info = BitmapFactory.Options().apply {
-            inJustDecodeBounds = true
-            inScaled = false
-        }
-        BitmapFactory.decodeResource(resources, id, info)
-        var sample = 1
-        while (maxOf(info.outWidth, info.outHeight) / sample > limit) sample *= 2
-        return checkNotNull(
-            BitmapFactory.decodeResource(resources, id, BitmapFactory.Options().apply {
-                inScaled = false
-                inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            })
-        ) { "无法解码照片资源 $id" }
+    private fun releaseDecodedPhotos() {
+        // 图片只在本线程同步上传到纹理，回收后 GPU 仍可读取已上传的纹理。
+        photos.values.forEach(Bitmap::recycle)
+        photos.clear()
     }
 
     override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
@@ -180,7 +176,7 @@ internal class PhotoGlassView(
     }
 
     override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {
-        if (!disposed && !failed && !readyNotified && texture === presentedTexture) {
+        if (!disposed && !failed && !readyNotified && texture === activeTexture && texture === presentedTexture) {
             readyNotified = true
             onReady(true)
         }
@@ -198,7 +194,7 @@ internal class PhotoGlassView(
                     window?.close()
                     window = null
                     drawnFrame = null
-                    photos.clear()
+                    releaseDecodedPhotos()
                 }
             } finally {
                 if (presentedTexture === texture) presentedTexture = null
@@ -218,7 +214,7 @@ internal class PhotoGlassView(
                 window?.close()
             } finally {
                 window = null
-                photos.clear()
+                releaseDecodedPhotos()
                 decoder.shutdown()
                 workerThread.quitSafely()
             }
@@ -229,13 +225,14 @@ internal class PhotoGlassView(
         if (texture !== activeTexture) return
         try {
             render()
-        } catch (error: RuntimeException) {
+        } catch (error: Throwable) {
+            if (error !is RuntimeException && error !is OutOfMemoryError) throw error
             val previous = window
             window = null
             presentedTexture = null
-            previous?.close()
             if (error is PhotoGlassEglException && error.code == EGL14.EGL_CONTEXT_LOST &&
                 previous != null && !recoveredContext) {
+                previous.close()
                 recoveredContext = true
                 guard(texture) {
                     window = PhotoGlassWindow(previous.texture)
@@ -244,6 +241,8 @@ internal class PhotoGlassView(
                 }
                 return
             }
+            releaseDecodedPhotos()
+            previous?.close(releaseGlObjects = error !is OutOfMemoryError)
             Log.w("PhotoGlass", "图形渲染失败，将切换到兼容叠层", error)
             post {
                 if (!disposed && !failed && texture === activeTexture) {
@@ -257,6 +256,7 @@ internal class PhotoGlassView(
 
 private class PhotoGlassWindow(val texture: SurfaceTexture) {
     private val display: EGLDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+    private var initialized = false
     private var context: EGLContext = EGL14.EGL_NO_CONTEXT
     private var surface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var renderer: PhotoGlassRenderer? = null
@@ -264,7 +264,13 @@ private class PhotoGlassWindow(val texture: SurfaceTexture) {
 
     init {
         try {
-            requireEgl(display != EGL14.EGL_NO_DISPLAY && EGL14.eglInitialize(display, null, 0, null, 0), "初始化")
+            // Android 6 的 EGL JNI 要求提供主、次版本号输出数组。
+            requireEgl(
+                display != EGL14.EGL_NO_DISPLAY &&
+                    EGL14.eglInitialize(display, IntArray(1), 0, IntArray(1), 0),
+                "初始化"
+            )
+            initialized = true
             val configs = arrayOfNulls<EGLConfig>(1)
             val configCount = IntArray(1)
             val attributes = intArrayOf(
@@ -284,8 +290,8 @@ private class PhotoGlassWindow(val texture: SurfaceTexture) {
             requireEgl(surface != EGL14.EGL_NO_SURFACE, "创建窗口")
             requireEgl(EGL14.eglMakeCurrent(display, surface, surface, context), "绑定上下文")
             renderer = PhotoGlassRenderer()
-        } catch (failure: RuntimeException) {
-            close()
+        } catch (failure: Throwable) {
+            close(releaseGlObjects = failure !is OutOfMemoryError)
             throw failure
         }
     }
@@ -296,10 +302,13 @@ private class PhotoGlassWindow(val texture: SurfaceTexture) {
         requireEgl(EGL14.eglSwapBuffers(display, surface), "提交画面")
     }
 
-    fun close() {
-        if (display == EGL14.EGL_NO_DISPLAY) return
+    fun close(releaseGlObjects: Boolean = true) {
+        // 只归还当前实例成功取得的初始化引用。
+        if (!initialized) return
+        initialized = false
         if (context != EGL14.EGL_NO_CONTEXT && EGL14.eglGetCurrentContext() == context) {
-            renderer?.close()
+            // 内存不足时销毁独立的 EGL 上下文即可回收它持有的 GPU 资源。
+            if (releaseGlObjects) renderer?.close()
             EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
         }
         renderer = null
