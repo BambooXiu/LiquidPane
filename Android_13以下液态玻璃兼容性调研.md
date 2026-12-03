@@ -45,4 +45,4 @@ Prismal 的库模块设置了 `minSdk = 25`，包含 GLES 2.0 折射、分通道
 - **悬浮按钮**。拖到四边和四角，检查动态取样、色散，以及有无透明缺口或异常彩边。
 - **底部导航**。快速滚动背景，检查照片、折射区域和导航栏的位置是否同步。记录帧时间与掉帧情况，并与静止状态区分。
 
-如果进一步覆盖 API 21–22，还需审查应用层的版本调用，例如调参面板使用的 `Context.getSystemService(Class)`。GLES API 可用、项目依赖最低版本允许安装以及设备实际能流畅呈现，是三个独立的验收条件。[参数面板](./app/src/main/java/com/example/liquidpane/GlassControls.kt#L155) · [Android Context API](https://developer.android.com/reference/android/content/Context#getSystemService(java.lang.Class))
+覆盖 API 21–22 时，需要审查应用层的版本调用。LiquidPane 的调参面板通过 `Context.CLIPBOARD_SERVICE` 获取剪贴板服务，兼容 Android 5.x。GLES API 可用、项目依赖最低版本允许安装以及设备实际能流畅呈现，是三个独立的验收条件。[参数面板](./app/src/main/java/com/example/liquidpane/GlassControls.kt#L165) · [Android Context API](https://developer.android.com/reference/android/content/Context#getSystemService(java.lang.Class))
