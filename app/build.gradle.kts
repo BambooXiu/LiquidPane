@@ -37,6 +37,10 @@ android {
     buildFeatures {
         compose = true
     }
+
+    lint {
+        error += setOf("NewApi", "ObsoleteSdkInt")
+    }
 }
 
 dependencies {
