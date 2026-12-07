@@ -5,6 +5,36 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
 
+internal const val PHOTO_CACHE_SIZE = 4
+private const val ARGB_8888_BYTES_PER_PIXEL = 4L
+private const val MAX_CACHE_HEAP_SHARE_DIVISOR = 4L
+
+internal fun computePhotoSampleSize(
+    width: Int,
+    height: Int,
+    longEdgeLimit: Int = Int.MAX_VALUE,
+    minimumSample: Int = 1,
+    sdkInt: Int = Build.VERSION.SDK_INT,
+    maxHeapBytes: Long = Runtime.getRuntime().maxMemory()
+): Int {
+    require(longEdgeLimit > 0) { "longEdgeLimit must be positive: $longEdgeLimit" }
+    require(minimumSample >= 1) { "minimumSample must be at least 1: $minimumSample" }
+    if (width <= 0 || height <= 0) return minimumSample
+
+    val pixelBudget = if (sdkInt < Build.VERSION_CODES.O) {
+        maxHeapBytes / (MAX_CACHE_HEAP_SHARE_DIVISOR * PHOTO_CACHE_SIZE * ARGB_8888_BYTES_PER_PIXEL)
+    } else {
+        Long.MAX_VALUE
+    }
+    var sample = minimumSample
+    while (maxOf(width, height) / sample > longEdgeLimit ||
+        (width.toLong() / sample) * (height / sample) > pixelBudget
+    ) {
+        sample *= 2
+    }
+    return sample
+}
+
 internal fun decodePhotoResource(
     resources: Resources,
     id: Int,
@@ -16,18 +46,12 @@ internal fun decodePhotoResource(
         inScaled = false
     }
     BitmapFactory.decodeResource(resources, id, bounds)
-    // Android 8.0 之前的位图像素占用应用堆。四张缓存图合计最多约用四分之一的堆。
-    val pixelBudget = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-        Runtime.getRuntime().maxMemory() / 16 / 4
-    } else {
-        Long.MAX_VALUE
-    }
-    var sample = minimumSample
-    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > longEdgeLimit ||
-        (bounds.outWidth.toLong() / sample) * (bounds.outHeight / sample) > pixelBudget
-    ) {
-        sample *= 2
-    }
+    val sample = computePhotoSampleSize(
+        width = bounds.outWidth,
+        height = bounds.outHeight,
+        longEdgeLimit = longEdgeLimit,
+        minimumSample = minimumSample
+    )
     val options = BitmapFactory.Options().apply {
         inScaled = false
         inSampleSize = sample

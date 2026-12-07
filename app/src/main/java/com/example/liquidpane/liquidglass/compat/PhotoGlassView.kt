@@ -45,7 +45,7 @@ internal class PhotoGlassView(
     private var drawnFrame: PhotoSceneFrame? = null
     private var recoveredContext = false
     private var decoding = false
-    private val photos = LinkedHashMap<Int, Bitmap>(4, 0.75f, true)
+    private val photos = LinkedHashMap<Int, Bitmap>(PHOTO_CACHE_SIZE, 0.75f, true)
 
     init {
         isOpaque = false
@@ -117,7 +117,7 @@ internal class PhotoGlassView(
     private fun trimDecodedPhotos() {
         val visible = latest.get()?.photos.orEmpty().map { it.resourceId }.toSet()
         val iterator = photos.entries.iterator()
-        while (photos.size > 4 && iterator.hasNext()) {
+        while (photos.size > PHOTO_CACHE_SIZE && iterator.hasNext()) {
             val photo = iterator.next()
             if (photo.key !in visible) {
                 photo.value.recycle()
