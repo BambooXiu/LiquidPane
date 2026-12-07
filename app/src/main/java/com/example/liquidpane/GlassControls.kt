@@ -42,7 +42,7 @@ import com.example.liquidpane.liquidglass.LiquidGlassStyle
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private class GlassParameter(
+internal enum class GlassParameter(
     val label: String,
     val property: String,
     val range: ClosedFloatingPointRange<Float>,
@@ -51,6 +51,34 @@ private class GlassParameter(
     val read: (LiquidGlassStyle) -> Float,
     val write: (LiquidGlassStyle, Float) -> LiquidGlassStyle
 ) {
+    HighlightAlpha("描边亮度", "highlightAlpha", 0f..1f, 100, false, { it.highlightAlpha }, { style, value ->
+        style.copy(highlightAlpha = value)
+    }),
+    BorderWidth("描边宽度", "borderWidth", 0f..6f, 10, true, { it.borderWidth.value }, { style, value ->
+        style.copy(borderWidth = value.dp)
+    }),
+    DispersionStrength("色散程度", "dispersionStrength", 0f..1f, 200, false, { it.dispersionStrength }, { style, value ->
+        style.copy(dispersionStrength = value)
+    }),
+    BlurRadius("高斯模糊", "blurRadius", 0f..48f, 1, true, { it.blurRadius.value }, { style, value ->
+        style.copy(blurRadius = value.dp)
+    }),
+    RefractionHeight("折射带宽", "refractionHeight", 0f..40f, 1, true, { it.refractionHeight.value }, { style, value ->
+        style.copy(refractionHeight = value.dp)
+    }),
+    RefractionAmount("折射位移", "refractionAmount", 0f..52f, 1, true, { it.refractionAmount.value }, { style, value ->
+        style.copy(refractionAmount = value.dp)
+    }),
+    SaturationBoost("饱和度", "saturationBoost", 0f..2.5f, 100, false, { it.saturationBoost }, { style, value ->
+        style.copy(saturationBoost = value)
+    }),
+    BrightnessBoost("亮度偏移", "brightnessBoost", -0.35f..0.35f, 100, false, { it.brightnessBoost }, { style, value ->
+        style.copy(brightnessBoost = value)
+    }),
+    TintAlpha("染色强度", "tintAlpha", 0f..1f, 100, false, { it.tintAlpha }, { style, value ->
+        style.copy(tintAlpha = value)
+    });
+
     val sliderSteps = ((range.endInclusive - range.start) * stepsPerUnit).roundToInt() - 1
 
     fun snap(value: Float): Float =
@@ -66,42 +94,12 @@ private class GlassParameter(
         if (inDp) "${value.toString().removeSuffix(".0")}.dp" else "${value}f"
 }
 
-private val glassParameters = listOf(
-    GlassParameter("描边亮度", "highlightAlpha", 0f..1f, 100, false, { it.highlightAlpha }) {
-        style, value -> style.copy(highlightAlpha = value)
-    },
-    GlassParameter("描边宽度", "borderWidth", 0f..6f, 10, true, { it.borderWidth.value }) {
-        style, value -> style.copy(borderWidth = value.dp)
-    },
-    GlassParameter("色散程度", "dispersionStrength", 0f..1f, 200, false, { it.dispersionStrength }) {
-        style, value -> style.copy(dispersionStrength = value)
-    },
-    GlassParameter("高斯模糊", "blurRadius", 0f..48f, 1, true, { it.blurRadius.value }) {
-        style, value -> style.copy(blurRadius = value.dp)
-    },
-    GlassParameter("折射带宽", "refractionHeight", 0f..40f, 1, true, { it.refractionHeight.value }) {
-        style, value -> style.copy(refractionHeight = value.dp)
-    },
-    GlassParameter("折射位移", "refractionAmount", 0f..52f, 1, true, { it.refractionAmount.value }) {
-        style, value -> style.copy(refractionAmount = value.dp)
-    },
-    GlassParameter("饱和度", "saturationBoost", 0f..2.5f, 100, false, { it.saturationBoost }) {
-        style, value -> style.copy(saturationBoost = value)
-    },
-    GlassParameter("亮度偏移", "brightnessBoost", -0.35f..0.35f, 100, false, { it.brightnessBoost }) {
-        style, value -> style.copy(brightnessBoost = value)
-    },
-    GlassParameter("染色强度", "tintAlpha", 0f..1f, 100, false, { it.tintAlpha }) {
-        style, value -> style.copy(tintAlpha = value)
-    }
-)
-
 @Composable
 internal fun rememberGlassStyle(default: LiquidGlassStyle): MutableState<LiquidGlassStyle> {
     val saver = listSaver<LiquidGlassStyle, Float>(
-        save = { style -> glassParameters.map { it.read(style) } },
+        save = { style -> GlassParameter.entries.map { it.read(style) } },
         restore = { values ->
-            glassParameters.zip(values).fold(default) { style, (parameter, value) ->
+            GlassParameter.entries.zip(values).fold(default) { style, (parameter, value) ->
                 parameter.write(style, parameter.snap(value))
             }
         }
@@ -112,7 +110,7 @@ internal fun rememberGlassStyle(default: LiquidGlassStyle): MutableState<LiquidG
 private fun LiquidGlassStyle.toKotlin(): String = buildString {
     appendLine("LiquidGlassStyle(")
     appendLine("    cornerRadius = ${cornerRadius.value.toString().removeSuffix(".0")}.dp,")
-    for (parameter in glassParameters) {
+    for (parameter in GlassParameter.entries) {
         appendLine("    ${parameter.property} = ${parameter.kotlinValue(parameter.read(this@toKotlin))},")
     }
     val tintArgb = tintColor.toArgb().toUInt().toString(16).uppercase(Locale.ROOT).padStart(8, '0')
@@ -146,7 +144,7 @@ internal fun GlassControls(
             contentColor = Color.White
         ) {
             Text(
-                if (backend == GlassBackend.SystemBlur || backend == GlassBackend.Overlay) {
+                if (backend.isCompatMode) {
                     "调节参数 · 兼容模式"
                 } else {
                     "调节参数"
@@ -217,7 +215,7 @@ internal fun GlassControls(
                 Modifier.weight(1f, fill = false).verticalScroll(scrollState)
             }
             Column(slidersModifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
-                for (parameter in glassParameters) {
+                for (parameter in GlassParameter.entries) {
                     val value = parameter.read(style)
                     val displayValue = parameter.display(value)
                     Row(
@@ -231,7 +229,7 @@ internal fun GlassControls(
                         )
                         Slider(
                             value = value,
-                            enabled = backend.applies(parameter.property),
+                            enabled = backend.applies(parameter),
                             onValueChange = { raw ->
                                 val next = parameter.snap(raw)
                                 updateStyle { current ->
