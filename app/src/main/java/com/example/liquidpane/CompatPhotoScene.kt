@@ -34,16 +34,44 @@ internal enum class GlassBackend(val label: String) {
     SystemBlur("兼容模式 · 模糊与描边"),
     Overlay("兼容模式 · 染色与描边");
 
-    fun applies(parameter: String): Boolean = when (this) {
+    val isCompatMode: Boolean
+        get() = when (this) {
+            Agsl, Gles -> false
+            SystemBlur, Overlay -> true
+        }
+
+    fun applies(parameter: GlassParameter): Boolean = when (this) {
         Agsl, Gles -> true
-        SystemBlur -> parameter != "refractionHeight" && parameter != "refractionAmount" &&
-            parameter != "dispersionStrength"
-        Overlay -> parameter == "highlightAlpha" || parameter == "borderWidth" || parameter == "tintAlpha"
+        SystemBlur -> when (parameter) {
+            GlassParameter.RefractionHeight,
+            GlassParameter.RefractionAmount,
+            GlassParameter.DispersionStrength -> false
+            GlassParameter.HighlightAlpha,
+            GlassParameter.BorderWidth,
+            GlassParameter.BlurRadius,
+            GlassParameter.SaturationBoost,
+            GlassParameter.BrightnessBoost,
+            GlassParameter.TintAlpha -> true
+        }
+        Overlay -> when (parameter) {
+            GlassParameter.HighlightAlpha,
+            GlassParameter.BorderWidth,
+            GlassParameter.TintAlpha -> true
+            GlassParameter.DispersionStrength,
+            GlassParameter.BlurRadius,
+            GlassParameter.RefractionHeight,
+            GlassParameter.RefractionAmount,
+            GlassParameter.SaturationBoost,
+            GlassParameter.BrightnessBoost -> false
+        }
     }
 }
 
-internal class GlassSceneSession(debugBackend: String?) {
-    private val fallback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+internal class GlassSceneSession(
+    debugBackend: String?,
+    sdkInt: Int = Build.VERSION.SDK_INT
+) {
+    private val fallback = if (sdkInt >= Build.VERSION_CODES.S) {
         GlassBackend.SystemBlur
     } else {
         GlassBackend.Overlay
@@ -52,7 +80,7 @@ internal class GlassSceneSession(debugBackend: String?) {
     private val requested = when {
         debugBackend == "gles" || simulateInitFailure -> GlassBackend.Gles
         debugBackend == "fallback" -> fallback
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> GlassBackend.Agsl
+        sdkInt >= Build.VERSION_CODES.TIRAMISU -> GlassBackend.Agsl
         else -> GlassBackend.Gles
     }
     var ready by mutableStateOf(false)
