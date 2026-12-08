@@ -44,7 +44,6 @@
 
 package com.example.liquidpane.liquidglass
 
-import android.annotation.SuppressLint
 import android.graphics.RuntimeShader
 import android.graphics.RenderEffect as AndroidRenderEffect
 import android.graphics.Shader
@@ -280,7 +279,6 @@ fun Modifier.liquidGlass(
     style: LiquidGlassStyle = LiquidGlassStyle()
 ): Modifier = liquidGlass(backdrop, style, onRefractionFailure = null)
 
-@SuppressLint("ObsoleteSdkInt") // 独立移植时支持更低的 minSdk。
 internal fun Modifier.liquidGlass(
     backdrop: LiquidGlassBackdrop,
     style: LiquidGlassStyle,
@@ -291,7 +289,6 @@ internal fun Modifier.liquidGlass(
 }
 
 @RequiresApi(Build.VERSION_CODES.S)
-@SuppressLint("ObsoleteSdkInt") // API 31–32 只使用模糊和调色。
 private fun Modifier.liquidGlassElement(
     backdrop: LiquidGlassBackdrop,
     style: LiquidGlassStyle,
