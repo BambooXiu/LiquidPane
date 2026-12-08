@@ -54,18 +54,23 @@ internal fun decodePhotoResource(
     )
     val options = BitmapFactory.Options().apply {
         inScaled = false
-        inSampleSize = sample
         inPreferredConfig = Bitmap.Config.ARGB_8888
     }
-    val bitmap = try {
-        BitmapFactory.decodeResource(resources, id, options)
-    } catch (_: OutOfMemoryError) {
-        options.inSampleSize *= 2
-        try {
+    var outOfMemory: OutOfMemoryError? = null
+    fun decode(sampleSize: Int): Bitmap? {
+        options.inSampleSize = sampleSize
+        return try {
             BitmapFactory.decodeResource(resources, id, options)
         } catch (error: OutOfMemoryError) {
-            throw IllegalStateException("内存不足，无法解码照片资源 $id", error)
+            outOfMemory = error
+            null
         }
+    }
+    // 内存不足时有的系统抛出 OutOfMemoryError，有的直接返回 null。两种都再降一档采样。
+    val bitmap = decode(sample) ?: decode(sample * 2)
+    val failure = outOfMemory
+    if (bitmap == null && failure != null) {
+        throw IllegalStateException("内存不足，无法解码照片资源 $id", failure)
     }
     return checkNotNull(bitmap) { "无法解码照片资源 $id" }
 }

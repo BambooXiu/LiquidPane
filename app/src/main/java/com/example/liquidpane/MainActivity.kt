@@ -264,10 +264,16 @@ private fun CardExampleScene(style: LiquidGlassStyle, session: GlassSceneSession
     }
     val firstPhoto by remember { derivedStateOf { pan.y.toInt() } }
     // 保留低分辨率照片作为 Surface 重建时的占位，旧系统回退时继续使用受内存限制的位图。
-    val photos = rememberCardPhotos(
-        firstPhoto,
-        preview = session.usePhotoRenderer || Build.VERSION.SDK_INT < Build.VERSION_CODES.O
-    )
+    // GLES 自己解码照片。就绪后不再保留 Compose 位图，避免和纹理缓存叠成两份大图。
+    val showComposeBackdrop = session.backend != GlassBackend.Gles
+    val photos = if (showComposeBackdrop) {
+        rememberCardPhotos(
+            firstPhoto,
+            preview = session.usePhotoRenderer || Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+        )
+    } else {
+        emptyMap()
+    }
     val resourceSizes = if (session.usePhotoRenderer) rememberPhotoSizes(cardBackgrounds) else emptyMap()
     val photoSizes = remember(photos) { photos.mapValues { (_, photo) -> PhotoSize(photo.width, photo.height) } }
     val placements: (PixelRect) -> List<PhotoPlacement> = { viewport ->
@@ -299,7 +305,7 @@ private fun CardExampleScene(style: LiquidGlassStyle, session: GlassSceneSession
                 }
             }
     ) {
-        if (session.backend != GlassBackend.Gles) {
+        if (showComposeBackdrop) {
             CardBackdrop(backdrop, photos, placements, Modifier.matchParentSize())
         }
         CompatPhotoLayer(session, style, cardBackgrounds, renderPlacements)
@@ -365,6 +371,9 @@ private suspend fun loadBackdropPhoto(
         decodePhotoResource(resources, id, minimumSample = minimumSample).asImageBitmap()
     } catch (error: CancellationException) {
         throw error
+    } catch (error: OutOfMemoryError) {
+        Log.w("LiquidPane", "背景照片加载失败：$id", error)
+        null
     } catch (error: RuntimeException) {
         Log.w("LiquidPane", "背景照片加载失败：$id", error)
         null
@@ -386,7 +395,7 @@ private fun CardBackdrop(
                 val viewport = PixelRect(0f, 0f, size.width, size.height)
                 onDrawBehind {
                     for (placement in placements(viewport)) {
-                        val photo = byResource.getValue(placement.resourceId)
+                        val photo = byResource[placement.resourceId] ?: continue
                         val image = placement.destination
                         clipRect(top = placement.clip.top, bottom = placement.clip.bottom) {
                             drawImage(
