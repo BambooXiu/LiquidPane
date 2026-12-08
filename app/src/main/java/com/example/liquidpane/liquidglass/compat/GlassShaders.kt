@@ -3,6 +3,20 @@ package com.example.liquidpane.liquidglass.compat
 internal object GlassShaders {
     const val tapPairs = 6
 
+    private fun gaussianTapSamples(): String = buildString {
+        for (index in 0 until tapPairs) {
+            append(
+                """
+            vec2 tap$index = uTaps[$index];
+            if (tap$index.y > 0.0) {
+                vec2 offset$index = tap$index.x * uDirection / uTextureSize;
+                result += (sampleBlur(vUv - offset$index) + sampleBlur(vUv + offset$index)) * tap$index.y;
+            }
+"""
+            )
+        }
+    }
+
     private const val precision = """
         #ifdef GL_FRAGMENT_PRECISION_HIGH
         precision highp float;
@@ -94,7 +108,9 @@ internal object GlassShaders {
         }
     """
 
-    const val gaussianBlurFragment = """
+    // GLSL ES 1.00 不要求片元着色器支持非常量下标。部分 Android 5–7 GPU 会因此编译失败，
+    // 渲染器只能整路退回染色。每个 tap 都用常量下标展开。
+    val gaussianBlurFragment: String = """
         $precision
         uniform sampler2D uTexture;
         uniform vec2 uTextureSize;
@@ -109,13 +125,7 @@ internal object GlassShaders {
 
         void main() {
             vec3 result = sampleBlur(vUv) * uCenterWeight;
-            for (int i = 0; i < $tapPairs; i++) {
-                vec2 tap = uTaps[i];
-                if (tap.y > 0.0) {
-                    vec2 offset = tap.x * uDirection / uTextureSize;
-                    result += (sampleBlur(vUv - offset) + sampleBlur(vUv + offset)) * tap.y;
-                }
-            }
+${gaussianTapSamples()}
             gl_FragColor = vec4(result, 1.0);
         }
     """

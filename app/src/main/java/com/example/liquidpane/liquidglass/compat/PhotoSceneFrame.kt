@@ -90,6 +90,7 @@ internal fun cardPhotoPlacements(
                 loadedPhotoSizes.keys.minBy { abs(it - index) }
             }
             val photo = loadedPhotoSizes.getValue(sourceIndex)
+            if (photo.width <= 0 || photo.height <= 0) continue
             val scale = maxOf(coverWidth / photo.width, panelHeight.toFloat() / photo.height)
             val drawWidth = ceil(photo.width * scale).toInt()
             val drawHeight = ceil(photo.height * scale).toInt()

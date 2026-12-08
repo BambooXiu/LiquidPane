@@ -76,6 +76,24 @@ class PhotoSceneFrameTest {
     }
 
     @Test
+    fun nonPositivePhotoSizeIsSkippedInsteadOfInvertingTheQuad() {
+        assertTrue(
+            cardPhotoPlacements(
+                viewport, resourceIds, mapOf(0 to PhotoSize(0, 2000), 1 to PhotoSize(-1, 1080)),
+                panX = 0f, panY = 0.5f, horizontalPanLimit = 0.24f
+            ).isEmpty()
+        )
+        val placements = cardPhotoPlacements(
+            viewport, resourceIds, mapOf(0 to PhotoSize(0, 10), 1 to landscape),
+            panX = 0f, panY = 0.5f, horizontalPanLimit = 0.24f
+        )
+
+        assertEquals(listOf(22), placements.map { it.resourceId })
+        assertTrue(placements.single().destination.width > 0f)
+        assertTrue(placements.single().destination.height > 0f)
+    }
+
+    @Test
     fun emptyLoadProducesNoPlacements() {
         assertTrue(
             cardPhotoPlacements(

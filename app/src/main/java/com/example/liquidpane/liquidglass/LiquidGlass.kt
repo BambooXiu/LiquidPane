@@ -9,8 +9,9 @@
  *   2. 用 AGSL（Android Graphics Shading Language）RuntimeShader 实时计算玻璃元素所在
  *      圆角矩形的"有符号距离场"（SDF）与法线方向，据此对第 1 步的背景纹理做位移采样，
  *      模拟凸透镜在边缘处的光学折射；
- *   3. 用 android.graphics.RenderEffect 把"高斯模糊 -> 折射 shader -> 饱和度/亮度调色"
- *      链接成一条 GPU 合成管线，一次性应用在承载玻璃内容的图层上。
+ *   3. 用 android.graphics.RenderEffect 把高斯模糊和折射着色器连成一条 GPU 合成管线。
+ *      饱和度和亮度在乘上覆盖率之前写入折射着色器；没有折射时才额外串一个调色矩阵，
+ *      避免亮度偏移污染圆角外 alpha 为 0 的像素。
  *
  * 重要前提：AGSL RuntimeShader 要求 Build.VERSION.SDK_INT >= 33（Android 13 / Tiramisu）。
  * 移植到 API 31–32 时可用 RenderEffect 模糊与调色；API 30 及以下绘制静态染色与描边。
@@ -205,7 +206,7 @@ fun Modifier.liquidGlassSource(backdrop: LiquidGlassBackdrop): Modifier =
 // 3. AGSL 折射着色器。距离场提供边缘方向，色散为红蓝通道使用不同的采样位置。
 // ============================================================================================
 
-private const val REFRACTION_SHADER_AGSL = """
+internal const val REFRACTION_SHADER_AGSL = """
     uniform shader content;
     uniform float2 glassSize;
     uniform float sampleInset;
@@ -215,6 +216,8 @@ private const val REFRACTION_SHADER_AGSL = """
     uniform float depthEffect;
     uniform float dispersionStrength;
     uniform float mirrorBackdropAtBounds;
+    uniform float saturationBoost;
+    uniform float brightnessBoost;
 
     half4 sampleBackdrop(float2 position) {
         if (mirrorBackdropAtBounds > 0.5) {
@@ -222,6 +225,17 @@ private const val REFRACTION_SHADER_AGSL = """
             position = clamp(reflected, float2(0.5), glassSize - float2(0.5));
         }
         return content.eval(position);
+    }
+
+    half3 applyColorControls(half3 color) {
+        half luminance = dot(color, half3(0.213, 0.715, 0.072));
+        half3 adjusted = mix(half3(luminance), color, half(saturationBoost)) + half(brightnessBoost);
+        return clamp(adjusted, half3(0.0), half3(1.0));
+    }
+
+    half4 shade(half4 pixel, float coverage) {
+        half3 color = applyColorControls(pixel.rgb);
+        return half4(color * pixel.a, pixel.a) * half(coverage);
     }
 
     half4 main(float2 coord) {
@@ -236,7 +250,7 @@ private const val REFRACTION_SHADER_AGSL = """
             return half4(0.0);
         }
         if (-distance >= refractionHeight) {
-            return content.eval(coord) * half(coverage);
+            return shade(content.eval(coord), coverage);
         }
 
         float2 normal;
@@ -255,13 +269,21 @@ private const val REFRACTION_SHADER_AGSL = """
 
         half4 center = sampleBackdrop(coord + shift);
         if (dispersionStrength <= 0.0) {
-            return center * half(coverage);
+            return shade(center, coverage);
         }
         half4 red = sampleBackdrop(coord + shift * (1.0 - dispersionStrength));
         half4 blue = sampleBackdrop(coord + shift * (1.0 + dispersionStrength));
-        return half4(red.r, center.g, blue.b, max(center.a, max(red.a, blue.a))) * half(coverage);
+        half4 mixed = half4(red.r, center.g, blue.b, max(center.a, max(red.a, blue.a)));
+        return shade(mixed, coverage);
     }
 """
+
+/** 折射着色器会在覆盖率之前完成调色。此时再串调色矩阵会把亮度偏移加到透明像素上。 */
+internal fun glassUsesExternalColorMatrix(
+    hasRefraction: Boolean,
+    saturation: Float,
+    brightness: Float
+): Boolean = !hasRefraction && (saturation != 1f || brightness != 0f)
 
 // ============================================================================================
 // 4. 核心 Modifier：Modifier.liquidGlass(...)
@@ -351,7 +373,7 @@ private fun Modifier.liquidGlassElement(
                 val refraction = lens.effect(glassSize, insetPx, radiusPx, heightPx, amountPx, dispersion, style)
                 effect = effect?.let { AndroidRenderEffect.createChainEffect(refraction, it) } ?: refraction
             }
-            if (style.saturationBoost != 1f || style.brightnessBoost != 0f) {
+            if (glassUsesExternalColorMatrix(hasRefraction, style.saturationBoost, style.brightnessBoost)) {
                 val filter = buildColorControlsFilter(style.saturationBoost, style.brightnessBoost)
                 effect = effect?.let { AndroidRenderEffect.createColorFilterEffect(filter, it) }
                     ?: AndroidRenderEffect.createColorFilterEffect(filter)
@@ -417,6 +439,8 @@ private class GlassLens {
         shader.setFloatUniform("depthEffect", if (style.depthEffect) 1f else 0f)
         shader.setFloatUniform("dispersionStrength", dispersion)
         shader.setFloatUniform("mirrorBackdropAtBounds", if (style.mirrorBackdropAtBounds) 1f else 0f)
+        shader.setFloatUniform("saturationBoost", style.saturationBoost)
+        shader.setFloatUniform("brightnessBoost", style.brightnessBoost)
         return AndroidRenderEffect.createRuntimeShaderEffect(shader, "content")
     }
 }
