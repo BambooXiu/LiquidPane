@@ -11,7 +11,6 @@ import kotlin.math.ceil
 import kotlin.math.exp
 import kotlin.math.floor
 
-private const val PHOTO_CACHE_SIZE = 4
 private const val BLUR_ALIGNMENT = 16
 private const val BLUR_LIMIT = 1024
 private const val LENS_EDGE_PADDING = 1f
