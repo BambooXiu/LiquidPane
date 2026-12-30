@@ -40,6 +40,12 @@ internal enum class GlassBackend(val label: String) {
             SystemBlur, Overlay -> true
         }
 
+    val rendersBackdropInCompose: Boolean
+        get() = when (this) {
+            Gles -> false
+            Agsl, SystemBlur, Overlay -> true
+        }
+
     fun applies(parameter: GlassParameter): Boolean = when (this) {
         Agsl, Gles -> true
         SystemBlur -> when (parameter) {
@@ -69,7 +75,7 @@ internal enum class GlassBackend(val label: String) {
 
 internal class GlassSceneSession(
     debugBackend: String?,
-    sdkInt: Int = Build.VERSION.SDK_INT
+    private val sdkInt: Int = Build.VERSION.SDK_INT
 ) {
     private val fallback = if (sdkInt >= Build.VERSION_CODES.S) {
         GlassBackend.SystemBlur
@@ -91,6 +97,12 @@ internal class GlassSceneSession(
             failed -> fallback
             requested == GlassBackend.Gles && !ready -> fallback
             else -> requested
+        }
+    val cardBackdropMinimumSample: Int?
+        get() = when {
+            !backend.rendersBackdropInCompose -> null
+            usePhotoRenderer || sdkInt < Build.VERSION_CODES.O -> 2
+            else -> 1
         }
 
     var sceneBounds by mutableStateOf<PixelRect?>(null)

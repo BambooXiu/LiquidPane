@@ -35,6 +35,28 @@ internal fun computePhotoSampleSize(
     return sample
 }
 
+internal fun <T : Any> decodeWithFallbackSample(
+    initialSample: Int,
+    resourceId: Int,
+    decode: (sampleSize: Int) -> T?
+): T {
+    require(initialSample >= 1) { "initialSample must be at least 1: $initialSample" }
+    var outOfMemory: OutOfMemoryError? = null
+    fun attempt(sampleSize: Int): T? = try {
+        decode(sampleSize)
+    } catch (error: OutOfMemoryError) {
+        outOfMemory = error
+        null
+    }
+    val decoded = attempt(initialSample)
+        ?: if (initialSample <= Int.MAX_VALUE / 2) attempt(initialSample * 2) else null
+    val failure = outOfMemory
+    if (decoded == null && failure != null) {
+        throw IllegalStateException("内存不足，无法解码照片资源 $resourceId", failure)
+    }
+    return checkNotNull(decoded) { "无法解码照片资源 $resourceId" }
+}
+
 internal fun decodePhotoResource(
     resources: Resources,
     id: Int,
@@ -54,18 +76,10 @@ internal fun decodePhotoResource(
     )
     val options = BitmapFactory.Options().apply {
         inScaled = false
-        inSampleSize = sample
         inPreferredConfig = Bitmap.Config.ARGB_8888
     }
-    val bitmap = try {
+    return decodeWithFallbackSample(sample, id) { sampleSize ->
+        options.inSampleSize = sampleSize
         BitmapFactory.decodeResource(resources, id, options)
-    } catch (_: OutOfMemoryError) {
-        options.inSampleSize *= 2
-        try {
-            BitmapFactory.decodeResource(resources, id, options)
-        } catch (error: OutOfMemoryError) {
-            throw IllegalStateException("内存不足，无法解码照片资源 $id", error)
-        }
     }
-    return checkNotNull(bitmap) { "无法解码照片资源 $id" }
 }

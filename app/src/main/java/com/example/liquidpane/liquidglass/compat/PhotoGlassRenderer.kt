@@ -43,17 +43,10 @@ internal class PhotoGlassRenderer : AutoCloseable {
     init {
         try {
             check(blurLimit > BLUR_ALIGNMENT * 2) { "OpenGL viewport is too small for blur targets" }
-            copy = createProgram(GlassShaders.textureFragment)
-            downsample = createProgram(
-                GlassShaders.blurSourceFragment, "uViewSize", "uRoi", "uMirror", "uTapOffset"
-            )
-            gaussian = createProgram(
-                GlassShaders.gaussianBlurFragment, "uTextureSize", "uDirection", "uCenterWeight", "uTaps[0]"
-            )
-            lens = createProgram(
-                GlassShaders.lensFragment,
-                "uViewSize", "uRect", "uMirror", "uRoi", "uTextureSize", "uOptics", "uStyle", "uTint", "uRim"
-            )
+            copy = createProgram(GlassShaders.copyProgram)
+            downsample = createProgram(GlassShaders.downsampleProgram)
+            gaussian = createProgram(GlassShaders.gaussianProgram)
+            lens = createProgram(GlassShaders.lensProgram)
             glDisable(GL_DEPTH_TEST)
             glDisable(GL_STENCIL_TEST)
             glDisable(GL_CULL_FACE)
@@ -309,8 +302,8 @@ internal class PhotoGlassRenderer : AutoCloseable {
         if (program.uv >= 0) glDisableVertexAttribArray(program.uv)
     }
 
-    private fun createProgram(fragment: String, vararg uniforms: String): Program =
-        Program(fragment, uniforms).also(programs::add)
+    private fun createProgram(spec: ShaderProgramSpec): Program =
+        Program(spec).also(programs::add)
 
     override fun close() {
         glUseProgram(0)
@@ -404,8 +397,8 @@ private class RenderTarget {
     }
 }
 
-private class Program(fragment: String, names: Array<out String>) {
-    private val id = linkProgram(fragment)
+private class Program(spec: ShaderProgramSpec) {
+    private val id = linkProgram(spec.fragmentSource)
     val position = glGetAttribLocation(id, "aPosition")
     val uv = glGetAttribLocation(id, "aUv")
     private val uniforms: Map<String, Int>
@@ -413,7 +406,7 @@ private class Program(fragment: String, names: Array<out String>) {
     init {
         try {
             check(position >= 0) { "OpenGL shader is missing aPosition" }
-            uniforms = (listOf("uTexture") + names).associateWith { name ->
+            uniforms = (listOf("uTexture") + spec.uniforms).associateWith { name ->
                 val location = glGetUniformLocation(id, name)
                 check(location >= 0) { "OpenGL shader is missing $name" }
                 location

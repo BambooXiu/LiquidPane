@@ -263,11 +263,13 @@ private fun CardExampleScene(style: LiquidGlassStyle, session: GlassSceneSession
         mutableStateOf(Offset(0f, 0.42f))
     }
     val firstPhoto by remember { derivedStateOf { pan.y.toInt() } }
-    // 保留低分辨率照片作为 Surface 重建时的占位，旧系统回退时继续使用受内存限制的位图。
-    val photos = rememberCardPhotos(
-        firstPhoto,
-        preview = session.usePhotoRenderer || Build.VERSION.SDK_INT < Build.VERSION_CODES.O
-    )
+    val showComposeBackdrop = session.backend.rendersBackdropInCompose
+    val cardBackdropSample = session.cardBackdropMinimumSample
+    val photos = if (cardBackdropSample != null) {
+        rememberCardPhotos(firstPhoto, minimumSample = cardBackdropSample)
+    } else {
+        emptyMap()
+    }
     val resourceSizes = if (session.usePhotoRenderer) rememberPhotoSizes(cardBackgrounds) else emptyMap()
     val photoSizes = remember(photos) { photos.mapValues { (_, photo) -> PhotoSize(photo.width, photo.height) } }
     val placements: (PixelRect) -> List<PhotoPlacement> = { viewport ->
@@ -299,7 +301,7 @@ private fun CardExampleScene(style: LiquidGlassStyle, session: GlassSceneSession
                 }
             }
     ) {
-        if (session.backend != GlassBackend.Gles) {
+        if (showComposeBackdrop) {
             CardBackdrop(backdrop, photos, placements, Modifier.matchParentSize())
         }
         CompatPhotoLayer(session, style, cardBackgrounds, renderPlacements)
@@ -333,27 +335,42 @@ private fun CardExampleScene(style: LiquidGlassStyle, session: GlassSceneSession
     }
 }
 
-private data class CardPhoto(val image: ImageBitmap, val preview: Boolean)
+private data class CardPhoto(val image: ImageBitmap, val minimumSample: Int)
 
 @Composable
-private fun rememberCardPhotos(firstPhoto: Int, preview: Boolean): Map<Int, ImageBitmap> {
+private fun rememberCardPhotos(firstPhoto: Int, minimumSample: Int): Map<Int, ImageBitmap> {
     val resources = LocalContext.current.resources
     var photos by remember(resources) { mutableStateOf<Map<Int, CardPhoto>>(emptyMap()) }
-    LaunchedEffect(resources, firstPhoto, preview) {
+    LaunchedEffect(resources, firstPhoto, minimumSample) {
         val nearby = listOf(firstPhoto, firstPhoto + 1, firstPhoto - 1, firstPhoto + 2)
             .filter { it in cardBackgrounds.indices }
         val retained = photos.filterKeys { it in nearby }.toMutableMap()
         if (retained.isNotEmpty()) photos = retained.toMap()
         for (index in nearby) {
-            if (retained[index]?.preview == preview) continue
+            if (retained[index]?.minimumSample == minimumSample) continue
             val photo = loadBackdropPhoto(
-                resources, cardBackgrounds[index], minimumSample = if (preview) 2 else 1
+                resources, cardBackgrounds[index], minimumSample = minimumSample
             ) ?: continue
-            retained[index] = CardPhoto(photo, preview)
+            retained[index] = CardPhoto(photo, minimumSample)
             photos = retained.toMap()
         }
     }
     return remember(photos) { photos.mapValues { (_, photo) -> photo.image } }
+}
+
+internal inline fun <T> runBackdropPhotoDecode(
+    onFailure: (Throwable) -> Unit = {},
+    decode: () -> T
+): T? = try {
+    decode()
+} catch (error: CancellationException) {
+    throw error
+} catch (error: OutOfMemoryError) {
+    onFailure(error)
+    null
+} catch (error: RuntimeException) {
+    onFailure(error)
+    null
 }
 
 private suspend fun loadBackdropPhoto(
@@ -361,13 +378,19 @@ private suspend fun loadBackdropPhoto(
     id: Int,
     minimumSample: Int = 1
 ): ImageBitmap? = withContext(Dispatchers.IO) {
-    try {
+    runBackdropPhotoDecode(onFailure = { Log.w("LiquidPane", "背景照片加载失败：$id", it) }) {
         decodePhotoResource(resources, id, minimumSample = minimumSample).asImageBitmap()
-    } catch (error: CancellationException) {
-        throw error
-    } catch (error: RuntimeException) {
-        Log.w("LiquidPane", "背景照片加载失败：$id", error)
-        null
+    }
+}
+
+internal inline fun <T> forEachAvailableBackdropPhoto(
+    placements: List<PhotoPlacement>,
+    photosByResource: Map<Int, T>,
+    draw: (photo: T, placement: PhotoPlacement) -> Unit
+) {
+    for (placement in placements) {
+        val photo = photosByResource[placement.resourceId] ?: continue
+        draw(photo, placement)
     }
 }
 
@@ -385,8 +408,7 @@ private fun CardBackdrop(
             .drawWithCache {
                 val viewport = PixelRect(0f, 0f, size.width, size.height)
                 onDrawBehind {
-                    for (placement in placements(viewport)) {
-                        val photo = byResource.getValue(placement.resourceId)
+                    forEachAvailableBackdropPhoto(placements(viewport), byResource) { photo, placement ->
                         val image = placement.destination
                         clipRect(top = placement.clip.top, bottom = placement.clip.bottom) {
                             drawImage(
@@ -422,7 +444,7 @@ private fun FloatingButtonScene(style: LiquidGlassStyle, session: GlassSceneSess
     }
     Box(Modifier.fillMaxSize().onGloballyPositioned(session::positionScene)) {
         CompatGalleryLayer(session, renderedStyle, list, buttonBackgrounds)
-        GalleryBackdrop(backdrop, list, buttonBackgrounds, session.backend != GlassBackend.Gles)
+        GalleryBackdrop(backdrop, list, buttonBackgrounds, session.backend.rendersBackdropInCompose)
         Surface(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -570,7 +592,7 @@ private fun BottomNavigationScene(style: LiquidGlassStyle, session: GlassSceneSe
     val list = rememberLazyListState()
     Box(Modifier.fillMaxSize().onGloballyPositioned(session::positionScene)) {
         CompatGalleryLayer(session, style, list, navigationBackgrounds)
-        GalleryBackdrop(backdrop, list, navigationBackgrounds, session.backend != GlassBackend.Gles)
+        GalleryBackdrop(backdrop, list, navigationBackgrounds, session.backend.rendersBackdropInCompose)
 
         // ---- 底部玻璃导航栏 ----
         Row(

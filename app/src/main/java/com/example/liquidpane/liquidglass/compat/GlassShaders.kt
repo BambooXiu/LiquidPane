@@ -1,7 +1,27 @@
 package com.example.liquidpane.liquidglass.compat
 
+internal data class ShaderProgramSpec(
+    val name: String,
+    val fragmentSource: String,
+    val uniforms: List<String>
+)
+
 internal object GlassShaders {
     const val tapPairs = 6
+
+    private fun unrolledConstantTapSamples(): String = buildString {
+        for (index in 0 until tapPairs) {
+            append(
+                """
+            vec2 tap$index = uTaps[$index];
+            if (tap$index.y > 0.0) {
+                vec2 offset$index = tap$index.x * uDirection / uTextureSize;
+                result += (sampleBlur(vUv - offset$index) + sampleBlur(vUv + offset$index)) * tap$index.y;
+            }
+"""
+            )
+        }
+    }
 
     private const val precision = """
         #ifdef GL_FRAGMENT_PRECISION_HIGH
@@ -94,7 +114,7 @@ internal object GlassShaders {
         }
     """
 
-    const val gaussianBlurFragment = """
+    val gaussianBlurFragment: String = """
         $precision
         uniform sampler2D uTexture;
         uniform vec2 uTextureSize;
@@ -109,13 +129,7 @@ internal object GlassShaders {
 
         void main() {
             vec3 result = sampleBlur(vUv) * uCenterWeight;
-            for (int i = 0; i < $tapPairs; i++) {
-                vec2 tap = uTaps[i];
-                if (tap.y > 0.0) {
-                    vec2 offset = tap.x * uDirection / uTextureSize;
-                    result += (sampleBlur(vUv - offset) + sampleBlur(vUv + offset)) * tap.y;
-                }
-            }
+${unrolledConstantTapSamples()}
             gl_FragColor = vec4(result, 1.0);
         }
     """
@@ -204,4 +218,20 @@ internal object GlassShaders {
             gl_FragColor = vec4(color * coverage, coverage);
         }
     """
+
+    val copyProgram = ShaderProgramSpec("copy", textureFragment, emptyList())
+    val downsampleProgram = ShaderProgramSpec(
+        "downsample", blurSourceFragment, listOf("uViewSize", "uRoi", "uMirror", "uTapOffset")
+    )
+    val gaussianProgram = ShaderProgramSpec(
+        "gaussian", gaussianBlurFragment, listOf("uTextureSize", "uDirection", "uCenterWeight", "uTaps[0]")
+    )
+    val lensProgram = ShaderProgramSpec(
+        "lens",
+        lensFragment,
+        listOf("uViewSize", "uRect", "uMirror", "uRoi", "uTextureSize", "uOptics", "uStyle", "uTint", "uRim")
+    )
+    val allPrograms: List<ShaderProgramSpec> = listOf(
+        copyProgram, downsampleProgram, gaussianProgram, lensProgram
+    )
 }

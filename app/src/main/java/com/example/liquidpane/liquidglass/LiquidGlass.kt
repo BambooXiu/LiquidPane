@@ -9,8 +9,9 @@
  *   2. 用 AGSL（Android Graphics Shading Language）RuntimeShader 实时计算玻璃元素所在
  *      圆角矩形的"有符号距离场"（SDF）与法线方向，据此对第 1 步的背景纹理做位移采样，
  *      模拟凸透镜在边缘处的光学折射；
- *   3. 用 android.graphics.RenderEffect 把"高斯模糊 -> 折射 shader -> 饱和度/亮度调色"
- *      链接成一条 GPU 合成管线，一次性应用在承载玻璃内容的图层上。
+ *   3. 用 android.graphics.RenderEffect 把高斯模糊和折射着色器连成一条 GPU 合成管线。
+ *      饱和度和亮度在乘上覆盖率之前写入折射着色器；没有折射时才额外串一个调色矩阵，
+ *      避免亮度偏移污染圆角外 alpha 为 0 的像素。
  *
  * 重要前提：AGSL RuntimeShader 要求 Build.VERSION.SDK_INT >= 33（Android 13 / Tiramisu）。
  * 移植到 API 31–32 时可用 RenderEffect 模糊与调色；API 30 及以下绘制静态染色与描边。
@@ -215,6 +216,8 @@ private const val REFRACTION_SHADER_AGSL = """
     uniform float depthEffect;
     uniform float dispersionStrength;
     uniform float mirrorBackdropAtBounds;
+    uniform float saturationBoost;
+    uniform float brightnessBoost;
 
     half4 sampleBackdrop(float2 position) {
         if (mirrorBackdropAtBounds > 0.5) {
@@ -222,6 +225,12 @@ private const val REFRACTION_SHADER_AGSL = """
             position = clamp(reflected, float2(0.5), glassSize - float2(0.5));
         }
         return content.eval(position);
+    }
+
+    half3 applyColorControls(half3 color) {
+        half luminance = dot(color, half3(0.213, 0.715, 0.072));
+        half3 adjusted = mix(half3(luminance), color, half(saturationBoost)) + half(brightnessBoost);
+        return clamp(adjusted, half3(0.0), half3(1.0));
     }
 
     half4 main(float2 coord) {
@@ -235,33 +244,78 @@ private const val REFRACTION_SHADER_AGSL = """
         if (coverage <= 0.0) {
             return half4(0.0);
         }
+
+        half4 sampled;
         if (-distance >= refractionHeight) {
-            return content.eval(coord) * half(coverage);
-        }
-
-        float2 normal;
-        if (outsideLength > 0.0) {
-            normal = outside / outsideLength;
+            sampled = content.eval(coord);
         } else {
-            float horizontal = step(corner.y, corner.x);
-            normal = float2(horizontal, 1.0 - horizontal);
-        }
-        normal *= sign(centered);
-        float2 radial = centered / max(length(centered), 0.0001);
-        float2 direction = normal + depthEffect * radial;
-        float edge = 1.0 - max(-distance, 0.0) / refractionHeight;
-        float bend = refractionAmount * smoothstep(0.0, 1.0, edge);
-        float2 shift = bend * direction / max(length(direction), 0.0001);
+            float2 normal;
+            if (outsideLength > 0.0) {
+                normal = outside / outsideLength;
+            } else {
+                float horizontal = step(corner.y, corner.x);
+                normal = float2(horizontal, 1.0 - horizontal);
+            }
+            normal *= sign(centered);
+            float2 radial = centered / max(length(centered), 0.0001);
+            float2 direction = normal + depthEffect * radial;
+            float edge = 1.0 - max(-distance, 0.0) / refractionHeight;
+            float bend = refractionAmount * smoothstep(0.0, 1.0, edge);
+            float2 shift = bend * direction / max(length(direction), 0.0001);
 
-        half4 center = sampleBackdrop(coord + shift);
-        if (dispersionStrength <= 0.0) {
-            return center * half(coverage);
+            half4 center = sampleBackdrop(coord + shift);
+            if (dispersionStrength <= 0.0) {
+                sampled = center;
+            } else {
+                half4 red = sampleBackdrop(coord + shift * (1.0 - dispersionStrength));
+                half4 blue = sampleBackdrop(coord + shift * (1.0 + dispersionStrength));
+                sampled = half4(red.r, center.g, blue.b, max(center.a, max(red.a, blue.a)));
+            }
         }
-        half4 red = sampleBackdrop(coord + shift * (1.0 - dispersionStrength));
-        half4 blue = sampleBackdrop(coord + shift * (1.0 + dispersionStrength));
-        return half4(red.r, center.g, blue.b, max(center.a, max(red.a, blue.a))) * half(coverage);
+
+        half3 color = applyColorControls(sampled.rgb);
+        return half4(color * sampled.a, sampled.a) * half(coverage);
     }
 """
+
+internal sealed interface GlassColorStage {
+    data object None : GlassColorStage
+
+    data class RefractionShader(
+        val saturation: Float,
+        val brightness: Float
+    ) : GlassColorStage
+
+    data class ExternalColorMatrix(
+        val saturation: Float,
+        val brightness: Float
+    ) : GlassColorStage
+}
+
+internal data class GlassRenderPipeline(
+    val blurRadiusPx: Float,
+    val mirrorAtBounds: Boolean,
+    val colorStage: GlassColorStage
+)
+
+internal fun planGlassRenderPipeline(
+    hasRefraction: Boolean,
+    blurRadiusPx: Float,
+    mirrorAtBounds: Boolean,
+    saturation: Float,
+    brightness: Float
+): GlassRenderPipeline {
+    val colorStage = when {
+        hasRefraction -> GlassColorStage.RefractionShader(saturation, brightness)
+        saturation != 1f || brightness != 0f -> GlassColorStage.ExternalColorMatrix(saturation, brightness)
+        else -> GlassColorStage.None
+    }
+    return GlassRenderPipeline(
+        blurRadiusPx = blurRadiusPx.coerceAtLeast(0f),
+        mirrorAtBounds = mirrorAtBounds,
+        colorStage = colorStage
+    )
+}
 
 // ============================================================================================
 // 4. 核心 Modifier：Modifier.liquidGlass(...)
@@ -329,32 +383,46 @@ private fun Modifier.liquidGlassElement(
             } else {
                 0f
             }
-            val hasRefraction = lens != null && heightPx > 0f && amountPx != 0f
+            val hasRefraction = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                lens != null && heightPx > 0f && amountPx != 0f
+            val pipeline = planGlassRenderPipeline(
+                hasRefraction = hasRefraction,
+                blurRadiusPx = blurPx,
+                mirrorAtBounds = style.mirrorBackdropAtBounds,
+                saturation = style.saturationBoost,
+                brightness = style.brightnessBoost
+            )
 
-            val mirrorAtBounds = style.mirrorBackdropAtBounds
             // 镜像模式以卡片矩形作为模糊边界。其余样式录制外侧像素供折射和模糊采样。
             val maxShift = if (hasRefraction) kotlin.math.abs(amountPx) * (1f + dispersion) else 0f
-            val inset = if (mirrorAtBounds) 0 else ceil(maxShift + 3f * blurPx).toInt()
+            val inset = if (pipeline.mirrorAtBounds) 0 else ceil(maxShift + 3f * pipeline.blurRadiusPx).toInt()
             val insetPx = inset.toFloat()
             val layerSize = IntSize(
                 glassSize.width.roundToInt() + inset * 2,
                 glassSize.height.roundToInt() + inset * 2
             )
 
-            var effect = if (blurPx > 0f) {
-                val tileMode = if (mirrorAtBounds) Shader.TileMode.MIRROR else Shader.TileMode.CLAMP
-                AndroidRenderEffect.createBlurEffect(blurPx, blurPx, tileMode)
+            var effect = if (pipeline.blurRadiusPx > 0f) {
+                val tileMode = if (pipeline.mirrorAtBounds) Shader.TileMode.MIRROR else Shader.TileMode.CLAMP
+                AndroidRenderEffect.createBlurEffect(pipeline.blurRadiusPx, pipeline.blurRadiusPx, tileMode)
             } else {
                 null
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && lens != null && hasRefraction) {
-                val refraction = lens.effect(glassSize, insetPx, radiusPx, heightPx, amountPx, dispersion, style)
-                effect = effect?.let { AndroidRenderEffect.createChainEffect(refraction, it) } ?: refraction
-            }
-            if (style.saturationBoost != 1f || style.brightnessBoost != 0f) {
-                val filter = buildColorControlsFilter(style.saturationBoost, style.brightnessBoost)
-                effect = effect?.let { AndroidRenderEffect.createColorFilterEffect(filter, it) }
-                    ?: AndroidRenderEffect.createColorFilterEffect(filter)
+            when (val stage = pipeline.colorStage) {
+                GlassColorStage.None -> Unit
+                is GlassColorStage.RefractionShader -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && lens != null) {
+                        val refraction = lens.effect(
+                            glassSize, insetPx, radiusPx, heightPx, amountPx, dispersion, style, stage
+                        )
+                        effect = effect?.let { AndroidRenderEffect.createChainEffect(refraction, it) } ?: refraction
+                    }
+                }
+                is GlassColorStage.ExternalColorMatrix -> {
+                    val filter = buildColorControlsFilter(stage.saturation, stage.brightness)
+                    effect = effect?.let { AndroidRenderEffect.createColorFilterEffect(filter, it) }
+                        ?: AndroidRenderEffect.createColorFilterEffect(filter)
+                }
             }
             glassLayer.clip = true
             glassLayer.topLeft = IntOffset(-inset, -inset)
@@ -407,7 +475,8 @@ private class GlassLens {
         height: Float,
         amount: Float,
         dispersion: Float,
-        style: LiquidGlassStyle
+        style: LiquidGlassStyle,
+        colorStage: GlassColorStage.RefractionShader
     ): AndroidRenderEffect {
         shader.setFloatUniform("glassSize", size.width, size.height)
         shader.setFloatUniform("sampleInset", inset)
@@ -417,6 +486,8 @@ private class GlassLens {
         shader.setFloatUniform("depthEffect", if (style.depthEffect) 1f else 0f)
         shader.setFloatUniform("dispersionStrength", dispersion)
         shader.setFloatUniform("mirrorBackdropAtBounds", if (style.mirrorBackdropAtBounds) 1f else 0f)
+        shader.setFloatUniform("saturationBoost", colorStage.saturation)
+        shader.setFloatUniform("brightnessBoost", colorStage.brightness)
         return AndroidRenderEffect.createRuntimeShaderEffect(shader, "content")
     }
 }
