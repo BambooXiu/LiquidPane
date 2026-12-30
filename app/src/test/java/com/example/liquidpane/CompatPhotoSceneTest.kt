@@ -1,8 +1,14 @@
 package com.example.liquidpane
 
 import android.os.Build
+import com.example.liquidpane.liquidglass.compat.PhotoPlacement
+import com.example.liquidpane.liquidglass.compat.PixelRect
+import kotlinx.coroutines.CancellationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -104,5 +110,85 @@ class CompatPhotoSceneTest {
             ),
             allParameters.filter(GlassBackend.Overlay::applies).toSet()
         )
+    }
+
+    @Test
+    fun composeBackdropBitmapsAreReleasedOnceGlesIsReadyAndRestoredOnFallback() {
+        assertFalse(GlassBackend.Gles.rendersBackdropInCompose)
+        assertTrue(GlassBackend.Agsl.rendersBackdropInCompose)
+        assertTrue(GlassBackend.SystemBlur.rendersBackdropInCompose)
+        assertTrue(GlassBackend.Overlay.rendersBackdropInCompose)
+
+        val agsl = GlassSceneSession(debugBackend = null, sdkInt = Build.VERSION_CODES.TIRAMISU)
+        assertEquals(1, agsl.cardBackdropMinimumSample)
+
+        val api32 = GlassSceneSession(debugBackend = null, sdkInt = Build.VERSION_CODES.S_V2)
+        assertEquals(2, api32.cardBackdropMinimumSample)
+        api32.ready = true
+        assertNull(api32.cardBackdropMinimumSample)
+        api32.ready = false
+        assertEquals(2, api32.cardBackdropMinimumSample)
+        api32.failed = true
+        assertEquals(1, api32.cardBackdropMinimumSample)
+
+        val preOreo = GlassSceneSession(debugBackend = null, sdkInt = Build.VERSION_CODES.M)
+        assertEquals(2, preOreo.cardBackdropMinimumSample)
+        preOreo.ready = true
+        assertNull(preOreo.cardBackdropMinimumSample)
+        preOreo.failed = true
+        assertEquals(2, preOreo.cardBackdropMinimumSample)
+
+        val oreo = GlassSceneSession(debugBackend = null, sdkInt = Build.VERSION_CODES.O)
+        assertEquals(2, oreo.cardBackdropMinimumSample)
+        oreo.ready = true
+        assertNull(oreo.cardBackdropMinimumSample)
+        oreo.failed = true
+        assertEquals(1, oreo.cardBackdropMinimumSample)
+    }
+
+    @Test
+    fun backdropPhotoDecodeSwallowsOomAndRuntimeErrorsButRethrowsCancellationAndFatalErrors() {
+        assertEquals("decoded", runBackdropPhotoDecode { "decoded" })
+
+        val reported = mutableListOf<Throwable>()
+        val oom = OutOfMemoryError("low heap")
+        assertNull(runBackdropPhotoDecode(onFailure = reported::add) { throw oom })
+
+        val runtime = IllegalStateException("corrupt drawable")
+        assertNull(runBackdropPhotoDecode(onFailure = reported::add) { throw runtime })
+        assertEquals(listOf<Throwable>(oom, runtime), reported)
+
+        val cancelled = CancellationException("left scene")
+        val thrownCancel = assertThrows(CancellationException::class.java) {
+            runBackdropPhotoDecode(onFailure = reported::add) { throw cancelled }
+        }
+        assertSame(cancelled, thrownCancel)
+
+        val fatal = AssertionError("bug")
+        val thrownFatal = assertThrows(AssertionError::class.java) {
+            runBackdropPhotoDecode(onFailure = reported::add) { throw fatal }
+        }
+        assertSame(fatal, thrownFatal)
+        assertEquals(2, reported.size)
+    }
+
+    @Test
+    fun availableBackdropPhotosSkipMissingEntriesWithoutThrowing() {
+        val rect = PixelRect(0f, 0f, 100f, 100f)
+        val placements = listOf(
+            PhotoPlacement(resourceId = 11, destination = rect, clip = rect),
+            PhotoPlacement(resourceId = 22, destination = rect, clip = rect),
+            PhotoPlacement(resourceId = 33, destination = rect, clip = rect)
+        )
+        val drawn = mutableListOf<Pair<String, Int>>()
+
+        forEachAvailableBackdropPhoto(
+            placements = placements,
+            photosByResource = mapOf(11 to "first", 33 to "third")
+        ) { photo, placement ->
+            drawn += photo to placement.resourceId
+        }
+
+        assertEquals(listOf("first" to 11, "third" to 33), drawn)
     }
 }
