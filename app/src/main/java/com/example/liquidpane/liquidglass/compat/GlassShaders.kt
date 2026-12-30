@@ -1,9 +1,15 @@
 package com.example.liquidpane.liquidglass.compat
 
+internal data class ShaderProgramSpec(
+    val name: String,
+    val fragmentSource: String,
+    val uniforms: List<String>
+)
+
 internal object GlassShaders {
     const val tapPairs = 6
 
-    private fun gaussianTapSamples(): String = buildString {
+    private fun unrolledConstantTapSamples(): String = buildString {
         for (index in 0 until tapPairs) {
             append(
                 """
@@ -108,8 +114,6 @@ internal object GlassShaders {
         }
     """
 
-    // GLSL ES 1.00 不要求片元着色器支持非常量下标。部分 Android 5–7 GPU 会因此编译失败，
-    // 渲染器只能整路退回染色。每个 tap 都用常量下标展开。
     val gaussianBlurFragment: String = """
         $precision
         uniform sampler2D uTexture;
@@ -125,7 +129,7 @@ internal object GlassShaders {
 
         void main() {
             vec3 result = sampleBlur(vUv) * uCenterWeight;
-${gaussianTapSamples()}
+${unrolledConstantTapSamples()}
             gl_FragColor = vec4(result, 1.0);
         }
     """
@@ -214,4 +218,20 @@ ${gaussianTapSamples()}
             gl_FragColor = vec4(color * coverage, coverage);
         }
     """
+
+    val copyProgram = ShaderProgramSpec("copy", textureFragment, emptyList())
+    val downsampleProgram = ShaderProgramSpec(
+        "downsample", blurSourceFragment, listOf("uViewSize", "uRoi", "uMirror", "uTapOffset")
+    )
+    val gaussianProgram = ShaderProgramSpec(
+        "gaussian", gaussianBlurFragment, listOf("uTextureSize", "uDirection", "uCenterWeight", "uTaps[0]")
+    )
+    val lensProgram = ShaderProgramSpec(
+        "lens",
+        lensFragment,
+        listOf("uViewSize", "uRect", "uMirror", "uRoi", "uTextureSize", "uOptics", "uStyle", "uTint", "uRim")
+    )
+    val allPrograms: List<ShaderProgramSpec> = listOf(
+        copyProgram, downsampleProgram, gaussianProgram, lensProgram
+    )
 }
