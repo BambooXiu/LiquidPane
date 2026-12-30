@@ -41,6 +41,12 @@ android {
     lint {
         error += setOf("NewApi", "ObsoleteSdkInt")
     }
+
+    testOptions {
+        unitTests.all {
+            it.systemProperty("liquidpane.mainSrcDir", file("src/main/java").absolutePath)
+        }
+    }
 }
 
 dependencies {
